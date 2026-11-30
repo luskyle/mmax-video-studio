@@ -365,3 +365,93 @@ test('failed and interrupted jobs are recorded without success-shaped outputs', 
   [failed] = loadJobs(workspace);
   assert.equal(failed.status, 'interrupted');
 });
+
+test('cancelling inference, image decoding and export kills descendants, cleans outputs and permits the next job', async t => {
+  for (const stage of ['video', 'image', 'export', 'cleanup-retry']) await t.test(stage, async t => {
+    const { root, model } = fixture(t);
+    const worker = path.join(root, 'worker.cjs');
+    fs.writeFileSync(worker, `
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+process.on('SIGTERM', () => {});
+fs.writeFileSync(process.argv.at(-1), 'partial media');
+fs.mkdirSync('temporary');
+fs.writeFileSync('temporary/partial.tmp', 'partial buffer');
+const child = spawn(process.execPath, ['-e', \`
+  process.on('SIGTERM', () => {});
+  require('node:fs').writeFileSync('descendant.pid', String(process.pid));
+  setInterval(() => {}, 1000);
+\`], { stdio: 'inherit' });
+console.log('| 1/6 - 1.0 s/it');
+console.log('latest generation output');
+setInterval(() => {}, 1000);
+`);
+    const slow = `#!/bin/sh\nif [ "$1" = "-version" ]; then exit 0; fi\nexec "${process.execPath}" "${worker}" "$@"\n`;
+    const fast = '#!/bin/sh\nfor last do :; done\nprintf "complete media" > "$last"\n';
+    fs.writeFileSync(path.join(model, 'generate.sh'), stage === 'export' ? fast : slow);
+    fs.writeFileSync(path.join(model, 'build-deps/root/usr/bin/ffmpeg'), stage === 'export' ? slow : fast, { mode: 0o755 });
+    if (stage === 'image') fs.writeFileSync(path.join(model, 'deploy.py'), `
+import json,os,sys
+if "--dry-run" in sys.argv:
+ print(json.dumps(["sd-cli","--diffusion-model","/configured/image.gguf"]))
+else:
+ os.execv(${JSON.stringify(process.execPath)}, [${JSON.stringify(process.execPath)}, ${JSON.stringify(worker)}] + sys.argv[1:])
+`);
+    const workspace = createWorkspace(root, 'cancel', model);
+    const keep = path.join(workspace.root, 'keep.txt');
+    fs.writeFileSync(keep, 'unrelated file');
+    const outsider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    await once(outsider, 'spawn');
+    t.after(async () => { const exit = once(outsider, 'exit'); outsider.kill(); await exit; });
+    const generator = new Generator(model, () => {});
+    const job = generator.start(workspace, 'cancel this scene', stage === 'image'
+      ? { kind: 'image', width: 512, height: 512, seed: -1 } : DEFAULTS);
+    const dir = path.join(workspace.root, 'jobs', job.id);
+    const ready = path.join(dir, 'descendant.pid');
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(ready) || !loadJobs(workspace)[0].latestOutput?.includes('latest generation output')) {
+      assert.ok(Date.now() < deadline, 'worker must start');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const descendant = Number(fs.readFileSync(ready, 'utf8'));
+    const leader = loadJobs(workspace)[0].pid;
+    if (stage === 'export') assert.equal(loadJobs(workspace)[0].stage, 'encoding');
+    await assert.rejects(generator.cancel(workspace, crypto.randomUUID()), /不能终止/);
+    let blockCleanup = stage === 'cleanup-retry';
+    if (blockCleanup) {
+      const remove = fs.rmSync;
+      t.mock.method(fs, 'rmSync', (file, options) => {
+        if (blockCleanup && file === path.join(dir, 'temporary')) throw new Error('fixture cleanup failure');
+        return remove(file, options);
+      });
+    }
+    const stopping = generator.cancel(workspace, job.id);
+    assert.equal(generator.active, true);
+    assert.throws(() => generator.start(workspace, 'too soon', DEFAULTS), /正在运行/);
+    if (blockCleanup) {
+      await assert.rejects(stopping, /fixture cleanup failure/);
+      assert.equal(generator.active, true);
+      blockCleanup = false;
+      await generator.cancel(workspace, job.id);
+    } else await stopping;
+    for (const pid of [leader, descendant]) {
+      try {
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+        assert.ok(['Z', 'X'].includes(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]), `process ${pid} must have exited`);
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    assert.equal(outsider.exitCode, null);
+    assert.equal(outsider.signalCode, null);
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'unrelated file');
+    assert.equal(generator.active, false);
+    assert.equal(loadJobs(workspace)[0].status, 'cancelled');
+    assert.equal(loadJobs(workspace)[0].pid, null);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['generation.log', 'job.json']);
+    assert.throws(() => videoUrl(workspace, job.id), /没有可播放/);
+    fs.writeFileSync(path.join(model, 'generate.sh'), fast);
+    fs.writeFileSync(path.join(model, 'build-deps/root/usr/bin/ffmpeg'), fast, { mode: 0o755 });
+    const next = generator.start(workspace, 'next scene', DEFAULTS);
+    await waitForCompletion(generator);
+    assert.equal(loadJobs(workspace).find(item => item.id === next.id).status, 'completed');
+  });
+});

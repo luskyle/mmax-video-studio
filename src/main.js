@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const workspaceApi = require('./workspace');
 const deployment = require('./deployment');
+const assistant = require('./assistant');
 
 const DEFAULT_MODEL_ROOT = path.join(app.getPath('home'), 'apps', 'minimax');
 let window;
@@ -13,13 +14,20 @@ let generator;
 let modelRoot = DEFAULT_MODEL_ROOT;
 let deploymentOptions = deployment.validateOptions();
 let deploymentTask;
+let assistantOptions = { ...assistant.DEFAULTS };
+let assistantActive = false;
+let assistantPending = null;
+const conversations = new Map();
 
 function state() {
-  const deploymentState = { modelRoot, deploymentOptions, maintenance: deploymentTask.state };
+  const deploymentState = { modelRoot, deploymentOptions, maintenance: deploymentTask.state,
+    generation: { id: generator.task?.job.id || null },
+    assistant: { options: assistantOptions, busy: assistantActive, messages: conversations.get(workspace?.root) || [],
+      pending: assistantPending?.root === workspace?.root ? assistantPending : null } };
   if (!workspace) return { workspace: null, jobs: [], active: generator.active || deploymentTask.state.running, ...deploymentState };
   if (!generator.active) workspaceApi.reconcileJobs(workspace);
   const jobs = workspaceApi.loadJobs(workspace);
-  return { workspace, jobs, active: generator.active || deploymentTask.state.running || jobs.some(job => job.status === 'running'), ...deploymentState };
+  return { workspace, jobs, active: generator.active || deploymentTask.state.running || assistantActive || jobs.some(job => job.status === 'running'), ...deploymentState };
 }
 
 function requireWorkspace() {
@@ -57,7 +65,7 @@ function deploymentStatus() {
 }
 
 function ensureIdle() {
-  if (state().active) throw new Error('生成或部署操作正在运行，请等待完成后再修改配置或工作区。');
+  if (state().active) throw new Error('生成、部署或创作助手正在运行，请等待完成后再修改配置或工作区。');
 }
 
 async function deleteRecord(current, id) {
@@ -80,6 +88,50 @@ async function deleteRecord(current, id) {
 
 function registerHandlers() {
   ipcMain.handle('state', () => state());
+  ipcMain.handle('assistant:options', () => assistantOptions);
+  ipcMain.handle('assistant:save', async (_event, input) => {
+    ensureIdle();
+    const options = assistant.validateOptions(input);
+    const file = path.join(app.getPath('userData'), 'assistant.json');
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(options, null, 2));
+    fs.renameSync(`${file}.tmp`, file);
+    assistantOptions = options;
+    return options;
+  });
+  ipcMain.handle('assistant:check', () => { ensureIdle(); return assistant.check(assistantOptions); });
+  ipcMain.handle('assistant:clear', () => {
+    ensureIdle();
+    conversations.delete(requireWorkspace().root);
+    assistantPending = null;
+    return state();
+  });
+  ipcMain.handle('assistant:chat', async (_event, input) => {
+    ensureIdle();
+    const current = requireWorkspace();
+    const history = conversations.get(current.root) || [];
+    assistantActive = true;
+    assistantPending = { root: current.root, text: input?.text, kind: input?.kind, thinking: '', phase: 'connecting' };
+    const notify = event => {
+      if (window && !window.isDestroyed()) window.webContents.send('assistant:event', { root: current.root, ...event });
+    };
+    notify({ type: 'started', pending: assistantPending });
+    try {
+      const { thinking, ...reply } = await assistant.chat(assistantOptions, history, input, progress => {
+        assistantPending.phase = progress.phase;
+        if (progress.text) assistantPending.thinking += progress.text;
+        notify({ type: 'progress', ...progress });
+      });
+      conversations.set(current.root, [...history, { role: 'user', text: input.text.trim() },
+        { role: 'assistant', reply, kind: input.kind, thinking }].slice(-24));
+      assistantPending = null;
+      return reply;
+    } catch (error) {
+      assistantPending.phase = 'failed';
+      assistantPending.error = error.message;
+      notify({ type: 'failed', error: error.message });
+      throw error;
+    } finally { assistantActive = false; }
+  });
   ipcMain.handle('model:status', () => deploymentStatus());
   ipcMain.handle('model:choose', async () => {
     ensureIdle();
@@ -163,10 +215,43 @@ function registerHandlers() {
     requireWorkspace();
     return state();
   });
+  ipcMain.handle('scene:reset', async (_event, id) => {
+    ensureIdle();
+    const current = requireWorkspace();
+    const job = workspaceApi.loadJobs(current).find(item => item.id === id);
+    if (!job) throw new Error('找不到创作记录。');
+    const result = await dialog.showMessageBox(window, {
+      type: 'warning', title: '清空作品并重新编辑',
+      message: '清空当前画面的作品、原始输出和日志，并重新编辑？',
+      detail: '原提示词和参数将保留在草稿中，旧作品删除后无法恢复。其他画面不受影响。',
+      buttons: ['取消', '清空并重新编辑'], defaultId: 0, cancelId: 0
+    });
+    if (result.response !== 1) return state();
+    ensureIdle();
+    if (workspace !== current) throw new Error('工作区已切换，请重新选择画面。');
+    const settings = workspaceApi.validateSettings(job);
+    workspaceApi.deleteJob(current, id);
+    return { ...state(), resetDraft: { prompt: job.prompt, settings } };
+  });
   ipcMain.handle('generation:start', (_event, prompt, settings) => {
     ensureIdle();
     const job = generator.start(requireWorkspace(), prompt, settings);
     return { ...state(), startedId: job.id };
+  });
+  ipcMain.handle('generation:cancel', async (_event, id) => {
+    const current = requireWorkspace();
+    const task = generator.task;
+    if (!task || task.job.id !== id || task.workspace.root !== current.root) throw new Error('没有可终止的当前生成任务。');
+    const result = await dialog.showMessageBox(window, {
+      type: 'warning', title: '终止生成',
+      message: '确认终止当前画面的生成？',
+      detail: '将结束本任务的推理和导出进程，释放其内存与 GPU 资源，并删除未完成作品及临时文件。保留提示词、参数和日志，不影响其他画面。',
+      buttons: ['继续生成', '终止生成'], defaultId: 0, cancelId: 0
+    });
+    if (result.response !== 1) return state();
+    if (generator.task !== task) return { ...state(), generationNotice: '该任务已经结束，无需终止。' };
+    await generator.cancel(current, id);
+    return state();
   });
   ipcMain.handle('generation:menu', (_event, id) => {
     const current = requireWorkspace();
@@ -194,6 +279,8 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     modelRoot = loadModelRoot();
+    const assistantFile = path.join(app.getPath('userData'), 'assistant.json');
+    if (fs.existsSync(assistantFile)) assistantOptions = assistant.validateOptions(JSON.parse(fs.readFileSync(assistantFile, 'utf8')));
     generator = new workspaceApi.Generator(modelRoot, event => {
       if (window && !window.isDestroyed()) window.webContents.send('generation:event', event);
     });
@@ -217,9 +304,9 @@ if (!app.requestSingleInstanceLock()) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', event => event.preventDefault());
     window.on('close', event => {
-      if (generator.active || deploymentTask.state.running) {
+      if (generator.active || deploymentTask.state.running || assistantActive) {
         event.preventDefault();
-        dialog.showMessageBox(window, { type: 'info', message: '生成或部署操作正在运行，请等待完成后再关闭应用。' });
+        dialog.showMessageBox(window, { type: 'info', message: '生成、部署或创作助手正在运行，请等待完成后再关闭应用。' });
       }
     });
     const last = path.join(app.getPath('userData'), 'last-workspace.json');

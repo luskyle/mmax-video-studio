@@ -11,7 +11,7 @@
     "start": "electron .",
     "install:electron": "node node_modules/electron/install.js",
     "test": "node --test",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/workspace.js && node --check src/deployment.js && node --input-type=module --check < src/renderer.js && node --check src/canvas.mjs && node --check src/settings.js && node --check scripts/package-linux.mjs && node --check scripts/smoke.mjs && node --check scripts/verify-deb.mjs",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/assistant.js && node --check src/workspace.js && node --check src/deployment.js && node --input-type=module --check < src/renderer.js && node --check src/canvas.mjs && node --check src/scrollbars.js && node --check src/settings.js && node --check scripts/package-linux.mjs && node --check scripts/smoke.mjs && node --check scripts/verify-deb.mjs",
     "package:linux": "npm run install:electron && node scripts/package-linux.mjs",
     "test:smoke": "node scripts/smoke.mjs",
     "test:deb": "node scripts/verify-deb.mjs"

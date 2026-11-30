@@ -3,7 +3,7 @@
 import { SceneCanvas } from './canvas.mjs';
 
 const $ = id => document.getElementById(id);
-const settingInputs = ['kind', 'preset', 'width', 'height', 'seed', 'duration', 'format', 'audio'];
+const settingInputs = ['kind-video', 'kind-image', 'preset', 'width', 'height', 'seed', 'duration', 'format', 'audio'];
 const presets = { video: ['640x384', '960x544', '1088x608'], image: ['1024x1024', '1344x768', '768x1344', '512x512'] };
 let current = { workspace: null, jobs: [], active: false };
 let selectedId = null;
@@ -17,6 +17,92 @@ let progressJob = null;
 let progressUnits = 0;
 const timelineEntries = new Map();
 const sceneCanvas = new SceneCanvas($('timeline-view'));
+let chatSignature = null;
+let chatCollapsed = false;
+
+function setChatCollapsed(collapsed) {
+  chatCollapsed = collapsed;
+  $('studio-layout').classList.toggle('chat-collapsed', collapsed);
+  $('chat-panel').classList.toggle('hidden', collapsed);
+  $('toggle-chat').setAttribute('aria-expanded', String(!collapsed));
+  const label = collapsed ? '展开聊天区' : '收起聊天区';
+  $('toggle-chat').setAttribute('aria-label', label);
+  $('toggle-chat').title = label;
+  $('chat-toggle-direction').setAttribute('d', collapsed ? 'm19 9-3 3 3 3' : 'm16 9 3 3-3 3');
+  if (collapsed && $('chat-panel').contains(document.activeElement)) $('toggle-chat').focus();
+}
+
+function thinkingDetails(text) {
+  const details = document.createElement('details');
+  details.className = 'thinking-process';
+  const summary = document.createElement('summary');
+  summary.textContent = '思考过程';
+  const content = document.createElement('pre');
+  content.textContent = text;
+  details.append(summary, content);
+  details.addEventListener('toggle', () => {
+    if (details.open && details.closest('#chat-stream')) {
+      content.scrollTop = content.scrollHeight;
+      $('chat-history').scrollTop = $('chat-history').scrollHeight;
+    }
+  });
+  return details;
+}
+
+function renderChatStream(pending) {
+  const history = $('chat-history');
+  let stream = $('chat-stream');
+  if (!pending) { stream?.remove(); return; }
+  if (!stream) {
+    stream = document.createElement('div');
+    stream.id = 'chat-stream';
+    stream.className = 'chat-stream';
+    const user = document.createElement('article');
+    user.className = 'chat-message user';
+    const text = document.createElement('p');
+    text.className = 'stream-user';
+    user.append(text);
+    const model = document.createElement('article');
+    model.className = 'chat-message assistant';
+    const heading = document.createElement('strong');
+    heading.textContent = '创作助手';
+    const phase = document.createElement('p');
+    phase.className = 'stream-phase';
+    const error = document.createElement('p');
+    error.className = 'stream-error hidden';
+    error.setAttribute('role', 'alert');
+    model.append(heading, thinkingDetails(''), phase, error);
+    stream.append(user, model);
+    history.append(stream);
+  }
+  stream.querySelector('.stream-user').textContent = pending.text;
+  const details = stream.querySelector('details');
+  details.classList.toggle('hidden', !pending.thinking);
+  details.querySelector('pre').textContent = pending.thinking;
+  details.querySelector('summary').textContent = pending.phase === 'thinking' ? '正在思考…' : '思考过程';
+  if (stream.dataset.phase !== pending.phase) {
+    details.open = pending.phase === 'thinking';
+    stream.dataset.phase = pending.phase;
+  }
+  details.querySelector('pre').scrollTop = details.querySelector('pre').scrollHeight;
+  stream.querySelector('.stream-phase').textContent = {
+    connecting: '连接本地模型…', thinking: '正在思考…', answering: '正在整理创作结果…', failed: '本次回复失败，可修改描述后重试。'
+  }[pending.phase];
+  const error = stream.querySelector('.stream-error');
+  error.textContent = pending.error || '';
+  error.classList.toggle('hidden', !pending.error);
+  history.scrollTop = history.scrollHeight;
+}
+
+function kind() {
+  return document.querySelector('input[name="kind"]:checked').value;
+}
+
+function newDraftSettings(workspace) {
+  return workspace.settings.kind === 'image'
+    ? { kind: 'video', width: 640, height: 384, seed: -1, duration: 5, format: 'webm', audio: true }
+    : { ...workspace.settings, kind: 'video' };
+}
 
 function message(text, isError = false) {
   $('notice').textContent = text;
@@ -26,22 +112,22 @@ function message(text, isError = false) {
 
 function settings() {
   return {
-    kind: $('kind').value,
+    kind: kind(),
     width: Number($('width').value), height: Number($('height').value), seed: Number($('seed').value),
     duration: Number($('duration').value), format: $('format').value, audio: $('audio').value === 'on'
   };
 }
 
 function setSettings(value) {
-  $('kind').value = value.kind || 'video';
+  $(`kind-${value.kind || 'video'}`).checked = true;
   for (const id of ['width', 'height', 'seed', 'duration', 'format']) $(id).value = value[id];
   $('audio').value = value.audio ? 'on' : 'off';
   updateMediaControls();
 }
 
 function updateMediaControls() {
-  const image = $('kind').value === 'image';
-  const choices = presets[$('kind').value];
+  const image = kind() === 'image';
+  const choices = presets[kind()];
   $('preset').replaceChildren(...[...choices, 'custom'].map(value => {
     const option = document.createElement('option');
     option.value = value;
@@ -60,7 +146,7 @@ function updateMediaControls() {
 
 function updatePreset() {
   const key = `${$('width').value}x${$('height').value}`;
-  $('preset').value = presets[$('kind').value].includes(key) ? key : 'custom';
+  $('preset').value = presets[kind()].includes(key) ? key : 'custom';
 }
 
 function updatePromptCount() {
@@ -75,10 +161,79 @@ function setBusy(value) {
   for (const id of ['new-workspace', 'open-workspace']) $(id).disabled = locked;
   $('open-settings').disabled = busy || (current.active && !current.maintenance?.running);
   $('new-scene').disabled = locked || !current.workspace;
+  $('reset-scene').disabled = locked || !current.workspace;
+  $('reset-scene').classList.toggle('hidden', selectedId === null);
+  $('clear-prompt').classList.toggle('hidden', selectedId !== null);
+  $('clear-prompt').disabled = locked || !current.workspace;
+  $('chat-input').disabled = locked || !current.workspace;
+  $('cancel-generation').disabled = busy || !current.generation?.id;
+  for (const button of document.querySelectorAll('.use-prompt')) button.disabled = locked || !current.workspace;
   $('toggle-view').disabled = busy || !current.workspace;
   const readonly = locked || selectedId !== null || !current.workspace;
   $('prompt').readOnly = readonly;
   for (const id of settingInputs) $(id).disabled = readonly;
+}
+
+function usePrompt(prompt, mediaKind) {
+  if (busy || current.active || !current.workspace) return;
+  const previous = settings();
+  const values = (previous.kind || 'video') === mediaKind ? previous :
+    { kind: mediaKind, width: mediaKind === 'image' ? 1024 : 640, height: mediaKind === 'image' ? 1024 : 384,
+      seed: -1, duration: 5, format: 'webm', audio: true };
+  draft = { prompt, settings: values };
+  selectedId = null;
+  loadedPage = null;
+  setView(false);
+  render(current);
+  message('提示词已填入草稿；确认参数后点击「开始生成」。旧作品不会被覆盖。');
+  $('prompt').focus();
+}
+
+function renderChat() {
+  const assistant = current.assistant;
+  $('assistant-model').textContent = assistant ? `${assistant.options.model} · 本机 Ollama · CPU 推理` : '本地 Ollama';
+  const signature = JSON.stringify([current.workspace?.root, assistant?.messages]);
+  if (signature === chatSignature) { renderChatStream(assistant?.pending); return; }
+  chatSignature = signature;
+  const history = $('chat-history');
+  history.replaceChildren();
+  for (const item of assistant?.messages || []) {
+    const block = document.createElement('article');
+    block.className = `chat-message ${item.role}`;
+    const heading = document.createElement('strong');
+    heading.textContent = item.role === 'user' ? '你' : '创作助手';
+    const text = document.createElement('p');
+    text.textContent = item.role === 'user' ? item.text : item.reply.message;
+    block.append(heading, text);
+    if (item.thinking) block.append(thinkingDetails(item.thinking));
+    if (item.reply) {
+      const addPrompt = (prompt, title, description) => {
+        const section = document.createElement('section');
+        const label = document.createElement('h3');
+        label.textContent = title;
+        section.append(label);
+        if (description) {
+          const detail = document.createElement('p');
+          detail.textContent = description;
+          section.append(detail);
+        }
+        const content = document.createElement('pre');
+        content.textContent = prompt;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary small use-prompt';
+        button.textContent = '使用此提示词';
+        button.addEventListener('click', () => usePrompt(prompt, item.kind));
+        section.append(content, button);
+        block.append(section);
+      };
+      if (item.reply.prompt) addPrompt(item.reply.prompt, '生成提示词');
+      for (const [index, shot] of item.reply.shots.entries()) addPrompt(shot.prompt, `${index + 1}. ${shot.title}`, shot.description);
+    }
+    history.append(block);
+  }
+  renderChatStream(assistant?.pending);
+  history.scrollTop = history.scrollHeight;
 }
 
 function selectScene(id) {
@@ -210,7 +365,7 @@ function renderTimeline() {
 }
 
 function statusText(job) {
-  return { running: job.phase || '生成中', completed: '已完成', failed: '生成失败', interrupted: '已中断' }[job.status] || job.status;
+  return { running: job.phase || '生成中', completed: '已完成', failed: '生成失败', interrupted: '已中断', cancelled: '已终止' }[job.status] || job.status;
 }
 
 function mediaDescription(job) {
@@ -235,6 +390,9 @@ function renderProgress() {
   }
   $('progress-phase').textContent = statusText(job);
   $('progress-prompt').textContent = job.prompt;
+  $('progress-latest').textContent = job.latestOutput || '';
+  $('progress-latest').classList.toggle('hidden', !job.latestOutput);
+  $('progress-latest').scrollTop = $('progress-latest').scrollHeight;
   const sampling = job.stage === 'sampling' && Number.isInteger(job.samplingStep);
   if (progressJob !== job.id) { progressJob = job.id; progressUnits = 0; }
   const steps = job.steps || 6;
@@ -244,12 +402,14 @@ function renderProgress() {
   $('generation-bar').setAttribute('aria-valuenow', String(progressUnits));
   $('generation-bar').setAttribute('aria-valuetext', statusText(job));
   const phases = ['preparing', 'sampling', 'decoding', 'encoding'];
-  const phaseIndex = Math.max(0, phases.indexOf(job.stage));
+  const phaseIndex = phases.indexOf(job.stage);
   for (const [index, element] of [...document.querySelectorAll('[data-phase]')].entries()) {
     element.classList.toggle('is-complete', index < phaseIndex);
     element.classList.toggle('is-active', index === phaseIndex);
   }
-  $('progress-caption').textContent = sampling
+  $('progress-caption').textContent = job.stage === 'cancelling'
+    ? '正在清理本任务的资源，完成前不能开始新生成'
+    : sampling
     ? `采样 ${job.samplingStep} / ${steps} 步，之后还需解码和导出`
     : '随实际处理阶段推进，不代表剩余时间';
   $('active-scene').classList.toggle('hidden', selectedId === job.id && !timelineVisible);
@@ -270,14 +430,15 @@ function render(state) {
     sceneCanvas.reset();
     progressJob = null;
     progressUnits = 0;
-    draft = workspace ? { prompt: '', settings: { ...workspace.settings } } : null;
+    draft = workspace ? { prompt: '', settings: newDraftSettings(workspace) } : null;
+    $('chat-input').value = '';
     selectedId = state.jobs.find(job => job.status === 'running')?.id || state.jobs[0]?.id || null;
     loadedPage = null;
   }
   if (selectedId !== null && !state.jobs.some(job => job.id === selectedId)) {
     selectedId = state.jobs.find(job => job.status === 'running')?.id || state.jobs[0]?.id || null;
   }
-  if (selectedId === null && !draft && workspace) draft = { prompt: '', settings: { ...workspace.settings } };
+  if (selectedId === null && !draft && workspace) draft = { prompt: '', settings: newDraftSettings(workspace) };
   const job = state.jobs.find(item => item.id === selectedId);
   const page = `${workspace?.root || ''}/${selectedId || 'draft'}`;
   if (loadedPage !== page) {
@@ -354,6 +515,7 @@ function render(state) {
     $('preview-empty').querySelector('strong').textContent = job ? statusText(job) : '你的作品将出现在这里';
     $('preview-empty').querySelector('span').textContent = job?.error || (job ? '生成过程和输出文件保存在工作区。' : '生成完成后，可在此播放或在工作区查看文件。');
   }
+  renderChat();
   renderProgress();
   $('scene-view').classList.toggle('hidden', timelineVisible);
   $('timeline-view').classList.toggle('hidden', !timelineVisible);
@@ -388,7 +550,7 @@ async function action(callback) {
 
 $('prompt').addEventListener('input', updatePromptCount);
 $('kind').addEventListener('change', () => {
-  const image = $('kind').value === 'image';
+  const image = kind() === 'image';
   $('width').value = image ? '1024' : '640';
   $('height').value = image ? '1024' : '384';
   $('duration').value = '5';
@@ -418,7 +580,7 @@ $('toggle-view').addEventListener('click', () => {
 $('new-scene').addEventListener('click', () => action(async () => {
   const state = await window.mmax.newScene();
   if (selectedId !== null || !draft) {
-    if (!draft) draft = { prompt: '', settings: { ...state.workspace.settings } };
+    if (!draft) draft = { prompt: '', settings: newDraftSettings(state.workspace) };
     selectedId = null;
     loadedPage = null;
   }
@@ -426,12 +588,53 @@ $('new-scene').addEventListener('click', () => action(async () => {
   $('prompt').focus();
   return state;
 }));
+$('reset-scene').addEventListener('click', () => action(async () => {
+  const state = await window.mmax.resetScene(selectedId);
+  if (state.resetDraft) {
+    draft = state.resetDraft;
+    selectedId = null;
+    loadedPage = null;
+  }
+  return state;
+}));
+$('clear-prompt').addEventListener('click', () => {
+  $('prompt').value = '';
+  updatePromptCount();
+  $('prompt').focus();
+});
+$('chat-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (busy || current.active || !current.workspace) return;
+  const input = { text: $('chat-input').value, kind: kind(), prompt: $('prompt').value };
+  action(async () => {
+    await window.mmax.chat(input);
+    $('chat-input').value = '';
+    return await window.mmax.state();
+  }).then(() => {
+    if (!chatCollapsed && document.activeElement === document.body) $('chat-input').focus();
+  });
+});
+$('chat-input').addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat) $('chat-form').requestSubmit();
+});
+$('toggle-chat').addEventListener('click', () => setChatCollapsed(!chatCollapsed));
 $('generate').addEventListener('click', () => action(async () => {
   const state = await window.mmax.start($('prompt').value, settings());
   selectedId = state.startedId;
   draft = null;
   return state;
 }));
+$('cancel-generation').addEventListener('click', () => {
+  const id = current.generation?.id;
+  if (!id) return;
+  action(async () => {
+    const state = await window.mmax.cancelGeneration(id);
+    if (state.generationNotice) message(state.generationNotice);
+    return state;
+  });
+});
 $('active-scene').addEventListener('click', () => {
   const job = current.jobs.find(item => item.status === 'running');
   if (job) selectScene(job.id);
@@ -439,9 +642,32 @@ $('active-scene').addEventListener('click', () => {
 $('show-video').addEventListener('click', () => window.mmax.show(selectedId, 'video').catch(error => message(error.message, true)));
 window.mmax.onEvent(event => {
   if (event.type === 'error') message(event.message, true);
+  if (event.job) {
+    const job = current.jobs.find(item => item.id === event.job.id);
+    if (job) {
+      Object.assign(job, event.job);
+      renderProgress();
+    }
+  }
   refreshState();
 });
 window.mmax.onDeploymentEvent(() => refreshState());
+window.mmax.onAssistantEvent(event => {
+  if (event.root !== current.workspace?.root || !current.assistant) return;
+  const assistant = current.assistant;
+  if (event.type === 'started') {
+    assistant.pending = event.pending;
+    assistant.busy = true;
+  } else if (assistant.pending && event.type === 'progress') {
+    assistant.pending.phase = event.phase;
+    if (event.text) assistant.pending.thinking += event.text;
+  } else if (assistant.pending && event.type === 'failed') {
+    assistant.pending.phase = 'failed';
+    assistant.pending.error = event.error;
+    assistant.busy = false;
+  }
+  renderChat();
+});
 refreshState();
 setInterval(() => { if (current.active) refreshState(); }, 2000);
 setInterval(updateElapsed, 1000);

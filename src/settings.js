@@ -58,6 +58,7 @@ function dirty() {
 
 function updateControls() {
   const locked = busy || active || operation.running;
+  for (const id of ['assistant-endpoint', 'assistant-model', 'assistant-save', 'assistant-check']) $(id).disabled = locked;
   for (const id of ['profile', ...fields.map(field => field.key), 'build-jobs', 'download-profile', 'accept-license', 'clear-overrides']) $(id).disabled = locked;
   $('steps').disabled = locked || $('profile').value === 'hyperflow';
   for (const id of ['save', 'discard']) $(id).disabled = locked || !saved || !dirty();
@@ -124,6 +125,11 @@ async function refresh(fill = false) {
   const state = await window.mmax.state();
   active = state.active && !state.maintenance?.running;
   $('model-path').textContent = state.modelRoot;
+  if (fill) {
+    const assistant = await window.mmax.assistantOptions();
+    $('assistant-endpoint').value = assistant.endpoint;
+    $('assistant-model').value = assistant.model;
+  }
   renderStatus(await window.mmax.modelStatus(), fill);
 }
 
@@ -143,6 +149,22 @@ $('profile').addEventListener('change', () => {
   updateControls();
 });
 $('steps').addEventListener('input', updateControls);
+$('assistant-save').addEventListener('click', () => action(async () => {
+  const options = await window.mmax.saveAssistant({ endpoint: $('assistant-endpoint').value.trim(), model: $('assistant-model').value.trim() });
+  $('assistant-endpoint').value = options.endpoint;
+  $('assistant-model').value = options.model;
+  $('assistant-status').textContent = '配置已保存；点击「检查本地模型」验证服务和权重。';
+}));
+$('assistant-check').addEventListener('click', () => action(async () => {
+  $('assistant-status').textContent = '正在检查已保存配置…';
+  try {
+    const options = await window.mmax.checkAssistant();
+    $('assistant-status').textContent = `本地模型已就绪：${options.model}。`;
+  } catch (error) {
+    $('assistant-status').textContent = error.message;
+    throw error;
+  }
+}));
 $('accept-license').addEventListener('change', updateControls);
 $('clear-overrides').addEventListener('click', () => {
   for (const field of fields) $(field.key).value = '';

@@ -25,6 +25,17 @@
     </div>
     <div id="notice" class="notice hidden" role="status"></div>
     <section class="card settings-panel">
+      <h2>本地创作助手</h2>
+      <p class="muted">推荐 Qwen3 8B：中文创作、多轮修改和分镜规划；约 5 GB 权重。使用 Ollama 在 CPU 推理，避免占用视频生成显存，每次回复后卸载模型。不使用云端 API。</p>
+      <div class="deployment-grid">
+        <div><label for="assistant-endpoint">Ollama 本机地址</label><input id="assistant-endpoint" value="http://127.0.0.1:11434"></div>
+        <div><label for="assistant-model">本地聊天模型</label><input id="assistant-model" value="qwen3:8b"></div>
+      </div>
+      <p class="hint">在部署根目录运行 bash assistant.sh serve，再在另一个终端运行 bash assistant.sh pull qwen3:8b。项目运行时在 build-deps/ollama/，聊天权重在 models/assistant/。H3 的 Qwen3-VL 文本编码器不是聊天模型，不能替代。仅允许回环 HTTP 地址；不自动下载模型或启动服务。</p>
+      <div class="deployment-actions"><button id="assistant-save" class="primary">保存助手配置</button><button id="assistant-check" class="secondary">检查本地模型</button></div>
+      <p id="assistant-status" class="model-status" role="status"></p>
+    </section>
+    <section class="card settings-panel">
       <h2>安装目录</h2>
       <p class="muted">选择包含 generate.sh 和 deploy.py 的 minimax-deploy 根目录。模型尚未下载也可以配置。</p>
       <div class="settings-path-row">
@@ -96,6 +107,7 @@
       <p class="hint">首帧、尾帧输入目前通过部署 CLI／HTTP API 使用，创作页暂未提供图片选择。无声选项只在导出时移除音轨。工作区必须位于部署目录之外；旧工作区、视频和历史参数不会因切换预设而改写。</p>
     </section>
   </main>
+  <script src="scrollbars.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

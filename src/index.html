@@ -12,15 +12,18 @@
     <div class="brand"><span class="brand-icon">M</span> MMax Video Studio</div>
     <div class="header-actions">
       <button id="toggle-view" class="secondary icon-button" aria-label="切换到画布视图" aria-pressed="false" title="切换到画布视图" disabled>
-        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/><path d="M6 9v9h8m-3-3 3 3-3 3M15 4h6m-3-3v6"/></svg>
+        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
       <button id="open-settings" class="secondary icon-button" aria-label="设置" title="设置：配置本地 MiniMax">
-        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 17h16"/><rect x="7" y="4" width="4" height="6" rx="1"/><rect x="14" y="14" width="4" height="6" rx="1"/></svg>
+        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m10 3-.5 3-2 1.2-2.8-1.1-2 3.4 2.3 1.9v2.4l-2.3 1.9 2 3.4 2.8-1.1 2 1.2.5 3h4l.5-3 2-1.2 2.8 1.1 2-3.4-2.3-1.9v-2.4l2.3-1.9-2-3.4-2.8 1.1-2-1.2-.5-3Z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+      <button id="toggle-chat" class="secondary icon-button" aria-label="收起聊天区" aria-expanded="true" aria-controls="chat-panel" title="收起聊天区">
+        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/><path id="chat-toggle-direction" d="m16 9 3 3-3 3"/></svg>
       </button>
     </div>
   </header>
-  <main>
-    <aside class="card">
+  <main id="studio-layout" class="studio-layout">
+    <aside class="card workspace-sidebar" aria-label="工作区与画面列表">
       <div class="workspace-heading">
         <div class="section-label">工作区</div>
         <div class="workspace-actions" role="group" aria-label="工作区操作">
@@ -58,17 +61,26 @@
         <div class="progress-stages" aria-hidden="true">
           <span data-phase="preparing">准备</span><span data-phase="sampling">采样</span><span data-phase="decoding">解码</span><span data-phase="encoding">导出</span>
         </div>
+        <p id="progress-latest" class="progress-latest hidden" aria-label="最新生成输出"></p>
         <div class="progress-footer">
           <span id="progress-caption"></span>
-          <button id="active-scene" class="secondary small" title="切换到正在生成的画面">查看生成画面</button>
+          <div class="progress-actions">
+            <button id="active-scene" class="secondary small" title="切换到正在生成的画面">查看生成画面</button>
+            <button id="cancel-generation" class="secondary icon-button generation-stop" aria-label="终止生成" title="终止当前生成，需确认" disabled>
+              <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg>
+            </button>
+          </div>
         </div>
       </section>
       <div id="scene-view" class="scene-view">
       <div class="scene-heading"><h2 id="scene-title">新建画面</h2><span id="scene-status" class="muted"></span></div>
       <div class="card form">
         <p id="deployment-summary" class="muted"></p>
-        <label for="kind">创作类型</label>
-        <select id="kind"><option value="video">视频 · MiniMax H3</option><option value="image">图片 · MiniMax-H3-Image</option></select>
+        <fieldset id="kind" class="kind-options">
+          <legend>创作类型</legend>
+          <label><input id="kind-video" type="radio" name="kind" value="video" checked>视频 · MiniMax H3</label>
+          <label><input id="kind-image" type="radio" name="kind" value="image">图片 · MiniMax-H3-Image</label>
+        </fieldset>
         <p id="image-hint" class="hint hidden">图片使用独立模型，固定 6 步，输出单张 PNG；不生成音频。首次使用请在设置中下载图片模型。</p>
         <label for="prompt">提示词</label>
         <textarea id="prompt" maxlength="14000" placeholder="例如：A giant panda walks through a lush bamboo forest after rain..."></textarea>
@@ -87,6 +99,8 @@
         </div>
         <p class="hint">宽高须为 32 的倍数：视频 256–1344，图片 512–2048；-1 表示随机。旧的 15 秒及大尺寸视频仍可查看，但不能用于新任务。更大画布可能显存不足；无声模式只移除成片音轨。</p>
         <div class="bottom-actions">
+          <button id="reset-scene" class="secondary hidden" title="删除当前作品与日志，保留提示词和参数供修改后重新生成">清空作品并重新编辑</button>
+          <button id="clear-prompt" class="secondary" title="清空当前草稿的提示词，不删除其他作品">清空提示词</button>
           <button id="generate" class="primary" title="使用当前画面的提示词和选项生成视频">
             <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 3 2.5 6.5L18 12l-6.5 2.5L9 21l-2.5-6.5L0 12l6.5-2.5zM20 2v6M17 5h6"/></svg>
             开始生成
@@ -137,6 +151,18 @@
         </div>
       </section>
     </section>
+    <aside id="chat-panel" class="assistant-panel" aria-label="本地创作助手">
+      <div id="chat-heading" class="chat-panel-heading">
+        <div><h2>创作助手</h2><p id="assistant-model" class="muted"></p></div>
+      </div>
+      <div id="chat-body" class="chat-body">
+        <p class="hint">描述想法，让本地模型扩写提示词或规划镜头。思考过程实时显示，结束后自动折叠；回复不会自动启动生成。</p>
+        <div id="chat-history" class="chat-history" role="log" aria-label="创作对话" aria-live="polite"></div>
+        <form id="chat-form">
+          <textarea id="chat-input" maxlength="8000" required aria-label="描述你的创作想法，Enter 发送，Shift+Enter 换行" placeholder="描述你的创作想法…&#10;Enter 发送 · Shift+Enter 换行"></textarea>
+        </form>
+      </div>
+    </aside>
   </main>
   <template id="timeline-card-template">
     <li class="timeline-node">
@@ -177,6 +203,7 @@
       </div>
     </form>
   </dialog>
+  <script src="scrollbars.js"></script>
   <script type="module" src="renderer.js"></script>
 </body>
 </html>

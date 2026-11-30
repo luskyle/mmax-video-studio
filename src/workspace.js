@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn, spawnSync, execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const deployment = require('./deployment');
 
@@ -263,20 +263,97 @@ function deleteJob(workspace, id) {
   fs.rmSync(dir, { recursive: true });
 }
 
-function runProcess(command, args, options, log, onOutput, onPid) {
+function groupIsRunning(group, owned) {
+  let running = false;
+  for (const entry of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    let stat;
+    try { stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8'); }
+    catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ESRCH') continue;
+      throw error;
+    }
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (Number(fields[2]) === group) {
+      owned?.add(Number(entry));
+      if (!['Z', 'X'].includes(fields[0])) running = true;
+    }
+  }
+  return running;
+}
+
+async function terminateGroup(group, owned) {
+  const signal = name => {
+    try { process.kill(-group, name); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+  };
+  if (!groupIsRunning(group, owned)) return;
+  signal('SIGTERM');
+  const started = Date.now();
+  while (groupIsRunning(group, owned)) {
+    if (Date.now() - started >= 1500) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!groupIsRunning(group, owned)) return;
+  signal('SIGKILL');
+  const deadline = Date.now() + 3000;
+  while (groupIsRunning(group, owned)) {
+    if (Date.now() >= deadline) throw new Error('生成进程树尚未退出，资源清理未完成；请再次终止，暂不能开始新任务。');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+function stopGroups(task) {
+  return Promise.all([...task.groups].map(group => {
+    if (!task.terminations.has(group)) {
+      const pending = terminateGroup(group, task.processes).then(() => task.groups.delete(group))
+        .finally(() => task.terminations.delete(group));
+      task.terminations.set(group, pending);
+    }
+    return task.terminations.get(group);
+  }));
+}
+
+async function waitForGpuRelease(task, log) {
+  if (!fs.existsSync('/dev/nvidiactl') && !fs.existsSync('/dev/dxg')) return;
+  log.write(`\n[cleanup] Owned process IDs: ${[...task.processes].join(', ')}\n`);
+  const deadline = Date.now() + 15000;
+  while (true) {
+    const output = await new Promise((resolve, reject) => {
+      execFile('nvidia-smi', ['--query-compute-apps=pid', '--format=csv,noheader,nounits'],
+        { encoding: 'utf8', timeout: 3000 }, (error, stdout) => {
+          if (error) reject(new Error(`无法确认 GPU 资源已释放：${error.message}`));
+          else resolve(stdout);
+        });
+    });
+    const lines = output.trim().split('\n').filter(Boolean);
+    if (lines.some(line => !/^\d+$/.test(line.trim()))) throw new Error('GPU 进程列表格式无效，无法确认资源已释放。');
+    const remaining = lines.filter(line => task.processes.has(Number(line.trim())));
+    log.write(`[cleanup] Remaining GPU process IDs: ${remaining.join(', ') || 'none'}\n`);
+    if (!remaining.length) return;
+    if (Date.now() >= deadline) throw new Error('本任务 GPU 资源尚未释放，暂不能开始新任务；请再次终止以重试清理。');
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+}
+
+function runProcess(command, args, options, log, onOutput, onPid, task) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, options);
+    if (task.cancelled) { reject(new Error('生成已终止。')); return; }
+    const child = spawn(command, args, { ...options, detached: true });
+    if (child.pid) task.groups.add(child.pid);
     let processError;
     let stderr = '';
     const fail = error => {
       if (!processError) processError = error;
-      if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+      stopGroups(task).catch(reject);
     };
     child.on('error', fail);
     for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8');
       stream.on('error', fail);
       stream.on('data', chunk => {
         try {
+          if (child.pid) groupIsRunning(child.pid, task.processes);
           log.write(chunk);
           if (stream === child.stderr) stderr = (stderr + chunk.toString('utf8')).slice(-4096);
           onOutput(chunk.toString('utf8'));
@@ -285,7 +362,9 @@ function runProcess(command, args, options, log, onOutput, onPid) {
         }
       });
     }
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
+      try { await stopGroups(task); }
+      catch (error) { reject(error); return; }
       if (processError) reject(processError);
       else if (code === 0) resolve();
       else {
@@ -304,6 +383,7 @@ class Generator {
     this.notify = notify;
     this.active = false;
     this.options = deployment.validateOptions();
+    this.task = null;
   }
 
   start(workspace, prompt, input) {
@@ -327,33 +407,75 @@ class Generator {
     };
     writeJson(path.join(dir, 'job.json'), job);
     this.active = true;
-    this.execute(workspace, job, dir, modelRoot, script, ffmpeg, options).catch(error => {
+    const task = { job, workspace, groups: new Set(), processes: new Set(), terminations: new Map(), cancelled: false, finalized: false, finished: false };
+    task.cancellationGate = new Promise(resolve => { task.releaseCancellation = resolve; });
+    this.task = task;
+    task.completion = this.execute(workspace, job, dir, modelRoot, script, ffmpeg, options, task).catch(error => {
+      task.error = error;
       console.error('Unable to finalize generation:', error);
-      this.notify({ type: 'error', message: `任务状态保存失败：${error.message}` });
-    }).finally(() => { this.active = false; this.notify({ type: 'changed' }); });
+      this.notify({ type: 'error', message: `任务清理或状态保存失败：${error.message}` });
+    }).finally(() => {
+      task.finished = true;
+      if (task.finalized) this.release(task);
+    });
     return job;
   }
 
-  async execute(workspace, job, dir, modelRoot, script, ffmpeg, options) {
+  release(task) {
+    if (this.task !== task) return;
+    this.task = null;
+    this.active = false;
+    this.notify({ type: 'changed' });
+  }
+
+  async cancel(workspace, id) {
+    const task = this.task;
+    if (!task || task.job.id !== id || task.workspace.root !== workspace.root) throw new Error('不能终止：该任务不是本次应用启动的当前生成任务。');
+    if (task.stopping) return task.stopping;
+    const retry = task.finished;
+    task.cancelled = true;
+    task.job.status = 'running';
+    task.job.stage = 'cancelling';
+    task.job.phase = '正在终止生成并清理资源';
+    task.stopping = (async () => {
+      try { task.update(); }
+      finally {
+        await stopGroups(task);
+        task.releaseCancellation();
+      }
+      await task.completion;
+      if (!task.finalized) {
+        if (!retry) throw task.error;
+        await task.finalize();
+        this.release(task);
+      }
+    })().finally(() => { task.stopping = null; });
+    return task.stopping;
+  }
+
+  async execute(workspace, job, dir, modelRoot, script, ffmpeg, options, task) {
     const metadata = path.join(dir, 'job.json');
     const log = fs.createWriteStream(path.join(dir, 'generation.log'), { flags: 'a' });
     let logError;
     log.on('error', error => { logError = error; });
-    const update = () => { writeJson(metadata, job); this.notify({ type: 'changed' }); };
+    const update = () => { writeJson(metadata, job); this.notify({ type: 'changed', job: { ...job } }); };
+    task.update = update;
     const setPid = pid => { job.pid = pid || null; update(); };
     let buffer = '';
     const onOutput = text => {
-      if (job.stage === 'decoding') return;
+      if (task.cancelled) return;
       buffer = (buffer + text).slice(-4096);
+      const latestOutput = buffer.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+        .split(/[\r\n]+/).map(line => line.trim()).filter(Boolean).at(-1)?.slice(-400) || '';
       let phase = job.phase;
       let stage = job.stage;
       let samplingStep = job.samplingStep;
-      if (buffer.includes('sampling completed')) {
+      if (!['decoding', 'encoding'].includes(stage) && buffer.includes('sampling completed')) {
         phase = job.kind === 'image' ? '解码图片' : '解码视频和音频';
         stage = 'decoding';
         samplingStep = job.steps;
       }
-      else {
+      else if (!['decoding', 'encoding'].includes(stage)) {
         const matches = [...buffer.matchAll(new RegExp(`\\|\\s*(\\d+)\\/${job.steps}\\s*-\\s*[\\d.]+\\s*(?:s/it|it/s)`, 'g'))];
         if (matches.length && stage !== 'decoding') {
           samplingStep = Math.min(job.steps, Math.max(samplingStep, ...matches.map(match => Number(match[1]))));
@@ -362,14 +484,51 @@ class Generator {
         }
         else if (buffer.includes('generate_video ')) phase = '准备采样';
       }
-      if (phase !== job.phase || stage !== job.stage || samplingStep !== job.samplingStep) {
-        Object.assign(job, { phase, stage, samplingStep });
+      if (phase !== job.phase || stage !== job.stage || samplingStep !== job.samplingStep || latestOutput !== job.latestOutput) {
+        Object.assign(job, { phase, stage, samplingStep, latestOutput });
         update();
       }
     };
     const image = job.kind === 'image';
     const raw = path.join(dir, image ? 'image.png' : 'original.webm');
     const final = path.join(dir, videoFilename(job));
+    let closingLog;
+    task.finalize = async () => {
+      if (task.cancelled) await task.cancellationGate;
+      if (!task.resourcesReleased) {
+        await stopGroups(task);
+        if (task.cancelled) {
+          job.phase = '进程已退出，正在确认 GPU 资源释放';
+          update();
+        }
+        await waitForGpuRelease(task, log);
+        task.resourcesReleased = true;
+      }
+      closingLog ||= new Promise(resolve => {
+        if (log.destroyed) resolve();
+        else log.end(resolve);
+      });
+      await closingLog;
+      if (task.cancelled) {
+        const owned = jobDir(workspace, job.id);
+        for (const entry of fs.readdirSync(owned)) {
+          if (!['job.json', 'generation.log'].includes(entry)) fs.rmSync(path.join(owned, entry), { recursive: true });
+        }
+        job.status = 'cancelled';
+        job.stage = 'cancelled';
+        job.phase = '已终止，资源已清理';
+        delete job.error;
+      }
+      if (logError) {
+        job.status = 'failed';
+        job.stage = 'failed';
+        job.error = `日志写入失败：${logError.message}`;
+      }
+      job.pid = null;
+      job.finishedAt = new Date().toISOString();
+      update();
+      task.finalized = true;
+    };
     try {
       const env = { ...deployment.environment(modelRoot, options), TMPDIR: dir };
       const args = image ? [path.join(modelRoot, 'deploy.py'), 'generate-image', '--width', String(job.width), '--height', String(job.height),
@@ -377,7 +536,8 @@ class Generator {
         [script, '--profile', job.profile, '--steps', String(job.steps), '--width', String(job.width), '--height', String(job.height),
           '--video-frames', String(job.frames), '--seed', String(job.seed), '--', job.prompt, raw];
       await runProcess(image ? 'python3' : 'bash', args,
-      { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] }, log, onOutput, setPid);
+      { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] }, log, onOutput, setPid, task);
+      if (task.cancelled) throw new Error('生成已终止。');
       if (logError) throw logError;
       if (!fs.existsSync(raw) || fs.statSync(raw).size === 0) throw new Error('推理结束但没有生成输出文件。');
       if (image) {
@@ -398,30 +558,22 @@ class Generator {
         : ['-an'];
       await runProcess(ffmpeg, ['-v', 'error', '-n', '-i', raw, '-t', String(job.duration),
         '-map', '0:v:0', ...videoArgs, ...audioArgs, final],
-      { cwd: dir, env: ffenv, stdio: ['ignore', 'pipe', 'pipe'] }, log, () => {}, setPid);
+      { cwd: dir, env: ffenv, stdio: ['ignore', 'pipe', 'pipe'] }, log, onOutput, setPid, task);
+      if (task.cancelled) throw new Error('生成已终止。');
       if (logError) throw logError;
       if (!fs.existsSync(final) || fs.statSync(final).size === 0) throw new Error('格式转换后没有生成视频。');
       job.status = 'completed';
       job.stage = 'completed';
       job.phase = '已完成';
     } catch (error) {
-      job.status = 'failed';
-      job.stage = 'failed';
-      job.phase = '失败';
-      job.error = error.message;
-    } finally {
-      await new Promise(resolve => {
-        if (log.destroyed) resolve();
-        else log.end(resolve);
-      });
-      if (logError) {
+      if (!task.cancelled) {
         job.status = 'failed';
         job.stage = 'failed';
-        job.error = `日志写入失败：${logError.message}`;
+        job.phase = '失败';
+        job.error = error.message;
       }
-      job.pid = null;
-      job.finishedAt = new Date().toISOString();
-      update();
+    } finally {
+      await task.finalize();
     }
   }
 }
