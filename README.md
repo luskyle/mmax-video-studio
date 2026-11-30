@@ -1,23 +1,40 @@
 # MMax Video Studio
 
-[![CI](https://github.com/luskyle/mmax-video/actions/workflows/ci.yml/badge.svg)](https://github.com/luskyle/mmax-video/actions/workflows/ci.yml)
-[![GitHub Pages](https://github.com/luskyle/mmax-video/actions/workflows/pages.yml/badge.svg)](https://github.com/luskyle/mmax-video/actions/workflows/pages.yml)
+[![CI](https://github.com/luskyle/mmax-video-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/luskyle/mmax-video-studio/actions/workflows/ci.yml)
+[![GitHub Pages](https://github.com/luskyle/mmax-video-studio/actions/workflows/pages.yml/badge.svg)](https://github.com/luskyle/mmax-video-studio/actions/workflows/pages.yml)
 
 **在本机生成视频和图片，在自由画布上组织灵感。**
 
-调用本地 MiniMax H3 的 Electron 桌面工作台：独立创作画面、视频／PNG 预览、二维可缩放画布，
-以及按工作区管理的提示词、参数和成片。生成结果保存在工作区，不写入模型安装目录。
+调用本地 MiniMax H3 的 Electron 桌面工作台：用本地聊天助手把简短想法整理成提示词与分镜，
+再生成视频或图片，在二维可缩放画布中组织作品。提示词、参数和成片按工作区保存，
+生成结果不写入模型安装目录。
 
-[项目展示](https://luskyle.github.io/mmax-video/) ·
-[下载最新版](https://github.com/luskyle/mmax-video/releases/latest) ·
+[项目展示](https://luskyle.github.io/mmax-video-studio/) ·
+[下载最新版](https://github.com/luskyle/mmax-video-studio/releases/latest) ·
 [版本说明](docs/releases/v1.0.1.md)
 
 > 当前支持 **Linux x64 桌面环境**。MiniMax 模型、推理器、CUDA 和 FFmpeg 需另行部署，
 > 不包含在安装包中；GitHub Pages 是展示网站，不能在网页上执行本地 GPU 推理。
 
+## 当前功能
+
+- **本地创作助手**：推荐项目内 Ollama + Qwen3 8B，多轮交流、英文提示词、最多 12 个分镜；
+  实时思考可展开／收起，完成后自动折叠。助手使用 CPU，不争抢 H3 显存。
+- **三栏工作台**：左侧工作区与画面列表，中间创作／预览／自由画布，右侧可完全收起的聊天区；
+  悬浮滚动条不占布局空间，鼠标离开后渐隐。
+- **图片与视频**：横向单选切换，新草稿默认视频；支持 PNG 图片，以及可选时长、格式和音频的视频。
+  助手建议需手动应用、手动开始生成，不会自动消耗 GPU。
+- **实时进度与安全终止**：思考和生成输出始终跟随最新内容；浮动进度卡右下角圆形按钮确认后终止，
+  等待任务进程及 GPU 资源释放、清理临时产物后才允许继续生成。
+- **修改与组织作品**：历史画面可确认清空并重新编辑；画布支持缩放、平移、拖动布局和直接播放视频。
+
+本 README 描述当前 `main` 分支；已发布安装包的功能请以对应版本说明为准。
+提交源码不会自动创建 Release，需要体验尚未发布的功能时可从源码启动或自行打包。
+
 ## 实际效果
 
 截图来自现有工作区中真实生成的企鹅、画室和巨龙成片，不是占位图；本地路径已隐藏。
+以下为早期版本截图，展示实际作品与画布能力；当前三栏布局、聊天区和终止按钮以应用为准。
 
 ### 自由画布
 
@@ -42,7 +59,7 @@
 
 ### Linux x64 发布包
 
-在 [Releases](https://github.com/luskyle/mmax-video/releases/latest) 下载所需格式及 `SHA256SUMS`。
+在 [Releases](https://github.com/luskyle/mmax-video-studio/releases/latest) 下载所需格式及 `SHA256SUMS`。
 Debian / Ubuntu 推荐使用 deb 包，安装时会由 apt 处理系统依赖。以 v1.0.1 为例：
 
 ```bash
@@ -70,8 +87,8 @@ cd mmax-video-studio-1.0.1-linux-x64
 使用系统安装的 **Node.js 22.12+** 和 npm，推荐 Node.js 24 LTS。不再依赖项目内额外下载的 Node 工具链。
 
 ```bash
-git clone https://github.com/luskyle/mmax-video.git
-cd mmax-video
+git clone https://github.com/luskyle/mmax-video-studio.git
+cd mmax-video-studio
 npm ci
 npm run install:electron
 npm start
@@ -177,7 +194,9 @@ Studio 不安装系统服务、不自动下载聊天权重；模型未安装、�
 聊天和思考记录按工作区隔离，在本次应用运行中保留最近 12 轮；重启后清空，助手配置跨重启保留。
 失败时输入内容保留供重试。
 
-1. 先在右上角「设置」中选择 MiniMax 本地目录，再点击左侧栏的「新建工作区」图标，输入名称并选择**父目录**；应用创建新的工作区文件夹。
+### 创作、终止与重新生成
+
+1. 先在右上角齿轮「设置」中选择 MiniMax 本地目录，再点击左侧栏的「新建工作区」图标，输入名称并选择**父目录**；应用创建新的工作区文件夹。
    也可以用左侧栏的「打开工作区」图标选择已有的工作区文件夹。工作区不能在 MiniMax 目录内。
 2. 点击左侧栏底部的「新建画面」，通过横向单选框选择视频或图片（新草稿默认视频），输入提示词，选择尺寸或输入自定义宽高；
    视频新任务的尺寸必须是 256–1344 的 32 的倍数，`-1` 为随机种子。
@@ -216,8 +235,11 @@ Studio 不安装系统服务、不自动下载聊天权重；模型未安装、�
 按钮配有图标和鼠标悬停提示，纯图标按钮保留无障碍名称，键盘 Tab 可显示焦点。
 应用内部标识仍为 `mmax-video`，更名不会改变已有的应用配置目录或工作区格式。
 
-每个工作区的 `.mmax-workspace.json` 保存设置；`jobs/<任务编号>/` 保存 `job.json`、
-`generation.log`、生成的 `original.webm` 和成片 `video.webm` 或 `video.mp4`。
+### 工作区文件与兼容性
+
+每个工作区的 `.mmax-workspace.json` 保存设置；`jobs/<任务编号>/` 保存 `job.json` 和
+`generation.log`。视频任务另存生成的 `original.webm` 和成片 `video.webm` 或 `video.mp4`，
+图片任务保存 PNG 结果。确认终止并清理成功的任务只保留元数据和日志，不保留未完成作品。
 WebM 复制原始 VP8 视频流，有声模式将 PCM 音频转换为 Opus；MP4 将视频编码为
 H.264，有声模式使用 AAC，便于兼容常见播放器。无声成片不包含音轨。
 当前 H3 推理流程仍会生成音频，无声选项在导出时移除音轨，不节省音频推理开销；
@@ -256,7 +278,10 @@ npm run test:deb
 `package:linux` 只在 Linux x64 上运行，将应用、Electron 运行时、第三方许可和说明文档打包到 `dist/`，
 同时生成 `.tar.gz`、`.deb` 和 SHA-256 校验文件；不会打包工作区、模型、用户配置或依赖开发工具。
 `test:smoke` 启动打包后的真实应用，使用独立临时工作区和模拟推理器验证旧记录、生成选项、
-画布、缩放、拖拽、草稿、设置保存与维护操作，不会触发 GPU 推理或下载真实模型。
+画布、缩放、拖拽、草稿、设置保存与维护操作，也覆盖流式聊天、思考自动跟随、三栏折叠、
+悬浮滚动条、清空重建、终止确认及终止后的再次生成，不会触发 GPU 推理或下载真实模型。
+单元测试覆盖助手协议与异常输出，以及推理／解码／导出终止、子进程清理和清理失败重试；
+这些模拟测试不能替代目标机器上的真实 CUDA 资源释放验证。
 `test:deb` 在隔离目录测试 dpkg 安装、启动和卸载，不修改系统软件包。
 无图形会话时分别使用 `xvfb-run -a npm run test:smoke` 和 `xvfb-run -a npm run test:deb`。
 
