@@ -46,8 +46,23 @@ test('initial canvas layout wraps into a non-overlapping two-dimensional chronol
   assert.ok(positions[1].x > positions[0].x && positions[4].x < positions[3].x);
   for (let i = 0; i < positions.length; i++) {
     for (let j = i + 1; j < positions.length; j++) {
-      assert.ok(Math.abs(positions[i].x - positions[j].x) >= 300 || Math.abs(positions[i].y - positions[j].y) >= 330);
+      assert.ok(Math.abs(positions[i].x - positions[j].x) >= 600 || Math.abs(positions[i].y - positions[j].y) >= 900);
     }
     if (i) assert.ok(positions[i].x === positions[i - 1].x || positions[i].y === positions[i - 1].y);
   }
+});
+
+test('manual video chains follow connections, never node order, and reject ambiguous or invalid links', async () => {
+  const { videoChains, validateConnections } = await import('../src/graph.mjs');
+  const nodes = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'image', kind: 'image' }];
+  assert.deepEqual(videoChains(nodes, []), [['a'], ['b'], ['c']]);
+  assert.deepEqual(videoChains(nodes, [{ from: 'c', to: 'b' }, { from: 'b', to: 'a' }]), [['c', 'b', 'a']]);
+  for (const [edges, error] of [
+    [[{ from: 'a', to: 'a' }], /自身/],
+    [[{ from: 'a', to: 'missing' }], /不存在/],
+    [[{ from: 'a', to: 'image' }], /只有视频/],
+    [[{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }], /一个输入和一个输出/],
+    [[{ from: 'a', to: 'c' }, { from: 'b', to: 'c' }], /一个输入和一个输出/],
+    [[{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'c', to: 'a' }], /循环/]
+  ]) assert.throws(() => validateConnections(nodes, edges), error);
 });

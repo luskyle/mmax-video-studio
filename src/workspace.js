@@ -7,9 +7,11 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync, execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const deployment = require('./deployment');
+const { validateConnections, videoChains } = require('./graph.mjs');
 
 const MARKER = '.mmax-workspace.json';
-const DEFAULTS = { width: 640, height: 384, seed: -1, duration: 5, format: 'webm', audio: true };
+const CANVAS = '.mmax-canvas.json';
+const DEFAULTS = { width: 640, height: 384, seed: -1, duration: 5, format: 'mp4', audio: true };
 const FPS = 24;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -38,7 +40,7 @@ function validateSettings(settings, forGeneration = false) {
     throw new Error('种子必须是 -1 或 0 到 2147483647 之间的整数。');
   }
   if (image) return { kind: 'image', width: settings.width, height: settings.height, seed: settings.seed, duration: 0, format: 'png', audio: false };
-  const { duration = DEFAULTS.duration, format = DEFAULTS.format, audio = DEFAULTS.audio } = settings;
+  const { duration = DEFAULTS.duration, format = forGeneration ? DEFAULTS.format : 'webm', audio = DEFAULTS.audio } = settings;
   if (!(forGeneration ? [5, 10, 14] : [5, 10, 14, 15]).includes(duration)) {
     throw new Error(forGeneration ? '视频时长必须为 5、10 或 14 秒；旧的 15 秒记录仍可查看。' : '视频时长无效。');
   }
@@ -150,7 +152,14 @@ function modelFiles(modelRoot, options, image = false) {
 }
 
 function assertOutsideModel(root, modelRoot) {
-  const relative = path.relative(fs.realpathSync(modelRoot), fs.realpathSync(root));
+  let modelReal;
+  try {
+    modelReal = fs.realpathSync(modelRoot);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return;
+    throw error;
+  }
+  const relative = path.relative(modelReal, fs.realpathSync(root));
   if (relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative))) {
     throw new Error('工作区不能位于 MiniMax 模型目录内。');
   }
@@ -181,6 +190,18 @@ function createWorkspace(parent, name, modelRoot) {
   fs.mkdirSync(path.join(root, 'jobs'));
   writeJson(path.join(root, MARKER), { version: 1, name: name.trim(), settings: DEFAULTS });
   return workspaceAt(root, modelRoot);
+}
+
+function openDirectory(directory, modelRoot) {
+  directory = fs.realpathSync(directory);
+  assertOutsideModel(directory, modelRoot);
+  if (fs.existsSync(path.join(directory, MARKER))) return workspaceAt(directory, modelRoot);
+  const jobs = path.join(directory, 'jobs');
+  if (fs.existsSync(jobs)) throw new Error('目录中已有 jobs 文件或目录，不能初始化工作区以免覆盖现有内容。');
+  fs.mkdirSync(jobs);
+  try { writeJson(path.join(directory, MARKER), { version: 1, name: path.basename(directory), settings: DEFAULTS }); }
+  catch (error) { fs.rmdirSync(jobs); throw error; }
+  return workspaceAt(directory, modelRoot);
 }
 
 function saveSettings(workspace, settings) {
@@ -260,7 +281,125 @@ function deleteJob(workspace, id) {
   const job = readJson(path.join(dir, 'job.json'));
   if (job.id !== id) throw new Error('任务编号与目录不一致。');
   if (job.status === 'running') throw new Error('画面正在生成，不能删除。');
+  const canvas = loadCanvas(workspace);
   fs.rmSync(dir, { recursive: true });
+  saveCanvas(workspace, {
+    nodes: canvas.nodes.filter(node => node.id !== id),
+    connections: canvas.connections.filter(edge => edge.from !== id && edge.to !== id)
+  });
+}
+
+function validateCanvas(workspace, canvas) {
+  if (!canvas || !Array.isArray(canvas.nodes)) throw new Error('画布节点数据无效。');
+  const jobs = new Map(loadJobs(workspace).map(job => [job.id, job]));
+  const ids = new Set();
+  const nodes = canvas.nodes.map(node => {
+    if (!node || typeof node.id !== 'string' || ids.has(node.id) ||
+        (!ID.test(node.id) && node.id !== 'draft' && !(node.id.startsWith('draft-') && ID.test(node.id.slice(6))))) {
+      throw new Error('画布节点编号无效或重复。');
+    }
+    ids.add(node.id);
+    if (![node.x, node.y].every(value => Number.isFinite(value) && Math.abs(value) <= 1e9)) throw new Error('画布节点位置无效。');
+    if (node.id.startsWith('draft')) {
+      if (typeof node.prompt !== 'string' || [...node.prompt].length > 7000) throw new Error('草稿提示词最多 7000 个字符。');
+      return { id: node.id, x: node.x, y: node.y, prompt: node.prompt, settings: validateSettings(node.settings) };
+    }
+    if (!jobs.has(node.id)) throw new Error('画布引用了不存在的创作记录。');
+    return { id: node.id, x: node.x, y: node.y };
+  });
+  const descriptors = nodes.map(node => ({ id: node.id, kind: node.settings?.kind || jobs.get(node.id)?.kind || 'video' }));
+  return { nodes, connections: validateConnections(descriptors, canvas.connections) };
+}
+
+function loadCanvas(workspace) {
+  const file = path.join(workspace.root, CANVAS);
+  if (!fs.existsSync(file)) return { nodes: [], connections: [] };
+  return validateCanvas(workspace, readJson(file));
+}
+
+function saveCanvas(workspace, canvas) {
+  const validated = validateCanvas(workspace, canvas);
+  writeJson(path.join(workspace.root, CANVAS), validated);
+  return validated;
+}
+
+function replaceCanvasDraft(workspace, draft, id) {
+  const canvas = loadCanvas(workspace);
+  if (!canvas.nodes.some(node => node.id === draft && node.id.startsWith('draft'))) throw new Error('找不到生成来源草稿。');
+  canvas.nodes = canvas.nodes.map(node => node.id === draft ? { id, x: node.x, y: node.y } : node);
+  canvas.connections = canvas.connections.map(edge => ({
+    from: edge.from === draft ? id : edge.from, to: edge.to === draft ? id : edge.to
+  }));
+  return saveCanvas(workspace, canvas);
+}
+
+function exportPlan(workspace) {
+  const jobs = loadJobs(workspace);
+  const canvas = loadCanvas(workspace);
+  const all = [...jobs, ...canvas.nodes.filter(node => node.settings).map(node => ({ ...node.settings, id: node.id, status: 'draft' }))];
+  const byId = new Map(all.map(node => [node.id, node]));
+  const chains = videoChains(all, canvas.connections).filter(chain => {
+    if (chain.length > 1 && chain.some(id => byId.get(id).status !== 'completed')) {
+      throw new Error('连接中的视频尚未全部生成完成，请完成生成或断开连接后再导出。');
+    }
+    return byId.get(chain[0]).status === 'completed';
+  });
+  if (!chains.length) throw new Error('没有可导出的已完成视频。');
+  return chains.map(chain => chain.map(id => ({ ...byId.get(id), file: jobFile(workspace, id, 'video') })));
+}
+
+function runFfmpeg(file, args, options) {
+  return new Promise((resolve, reject) => {
+    execFile(file, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...args], { ...options, maxBuffer: 1024 * 1024 },
+      (error, _stdout, stderr) => {
+        if (error) reject(new Error(`视频导出失败：${stderr.trim() || error.message}`));
+        else resolve();
+      });
+  });
+}
+
+async function exportVideos(workspace, parent, modelRoot, options = deployment.DEFAULT_OPTIONS) {
+  const plan = exportPlan(workspace);
+  parent = fs.realpathSync(parent);
+  assertOutsideModel(parent, modelRoot);
+  const needsMerge = plan.some(chain => chain.length > 1);
+  const ffmpeg = needsMerge ? findFfmpeg(modelRoot, options.ffmpeg) : null;
+  if (ffmpeg && !ffmpeg.file) throw new Error(ffmpeg.error);
+  const directory = fs.mkdtempSync(path.join(parent, 'MMax-export-'));
+  const files = [];
+  try {
+    for (const [index, chain] of plan.entries()) {
+      const name = `${String(index + 1).padStart(2, '0')}-${chain.length > 1 ? 'sequence' : chain[0].id}.${chain.length > 1 ? 'mp4' : chain[0].format}`;
+      const target = path.join(directory, name);
+      if (chain.length === 1) {
+        fs.copyFileSync(chain[0].file, target, fs.constants.COPYFILE_EXCL);
+      } else {
+        const temporary = fs.mkdtempSync(path.join(directory, '.merge-'));
+        const { width, height } = chain[0];
+        const audio = chain.some(job => job.audio);
+        const processOptions = { cwd: temporary, env: ffmpegEnvironment(modelRoot, ffmpeg.file, temporary) };
+        for (const [clip, job] of chain.entries()) {
+          const args = ['-i', job.file];
+          if (audio && !job.audio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+          args.push('-map', '0:v:0');
+          if (audio) args.push('-map', job.audio ? '0:a:0' : '1:a:0', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-af', 'apad', '-shortest');
+          else args.push('-an');
+          args.push('-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+            '-r', String(FPS), '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', `${clip}.mp4`);
+          await runFfmpeg(ffmpeg.file, args, processOptions);
+        }
+        fs.writeFileSync(path.join(temporary, 'clips.txt'), chain.map((_job, clip) => `file '${clip}.mp4'`).join('\n') + '\n');
+        await runFfmpeg(ffmpeg.file, ['-f', 'concat', '-safe', '1', '-i', 'clips.txt', '-c', 'copy', '-movflags', '+faststart', target], processOptions);
+        fs.rmSync(temporary, { recursive: true });
+      }
+      if (!fs.statSync(target).size) throw new Error('视频导出失败：输出文件为空。');
+      files.push({ path: target, ids: chain.map(job => job.id) });
+    }
+    return { directory, files };
+  } catch (error) {
+    fs.rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function groupIsRunning(group, owned) {
@@ -578,4 +717,5 @@ class Generator {
   }
 }
 
-module.exports = { DEFAULTS, Generator, createWorkspace, workspaceAt, saveSettings, loadJobs, reconcileJobs, videoUrl, jobFile, deleteJob, validateSettings, validatePrompt, modelFiles, inspectModelRoot, framesForDuration };
+module.exports = { DEFAULTS, Generator, createWorkspace, workspaceAt, saveSettings, loadJobs, reconcileJobs, videoUrl, jobFile, deleteJob, validateSettings, validatePrompt, modelFiles, inspectModelRoot, framesForDuration,
+  loadCanvas, saveCanvas, replaceCanvasDraft, exportPlan, exportVideos, openDirectory };

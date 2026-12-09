@@ -11,198 +11,142 @@
   <header>
     <div class="brand"><span class="brand-icon">M</span> MMax Video Studio</div>
     <div class="header-actions">
-      <button id="toggle-view" class="secondary icon-button" aria-label="切换到画布视图" aria-pressed="false" title="切换到画布视图" disabled>
-        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+      <button id="workspace-browser" class="secondary workspace-browser" aria-haspopup="dialog" title="工作区目录树">
+        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v3M3 10h18l-3 10H5Z"/></svg>
+        <span id="workspace-name">选择工作区目录</span>
       </button>
+      <button id="export-videos" class="secondary small" title="按连接顺序合并导出；未连接的视频单独导出" disabled>导出视频</button>
       <button id="open-settings" class="secondary icon-button" aria-label="设置" title="设置：配置本地 MiniMax">
-        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m10 3-.5 3-2 1.2-2.8-1.1-2 3.4 2.3 1.9v2.4l-2.3 1.9 2 3.4 2.8-1.1 2 1.2.5 3h4l.5-3 2-1.2 2.8 1.1 2-3.4-2.3-1.9v-2.4l2.3-1.9-2-3.4-2.8 1.1-2-1.2-.5-3Z"/><circle cx="12" cy="12" r="3"/></svg>
-      </button>
-      <button id="toggle-chat" class="secondary icon-button" aria-label="收起聊天区" aria-expanded="true" aria-controls="chat-panel" title="收起聊天区">
-        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/><path id="chat-toggle-direction" d="m16 9 3 3-3 3"/></svg>
+        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.5 3-2 1.2-2.8-1.1-2 3.4 2.3 1.9v2.4l-2.3 1.9 2 3.4 2.8-1.1 2 1.2.5 3h4l.5-3 2-1.2 2.8 1.1 2-3.4-2.3-1.9v-2.4l2.3-1.9-2-3.4-2.8 1.1-2-1.2-.5-3Z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
     </div>
   </header>
-  <main id="studio-layout" class="studio-layout">
-    <aside class="card workspace-sidebar" aria-label="工作区与画面列表">
-      <div class="workspace-heading">
-        <div class="section-label">工作区</div>
-        <div class="workspace-actions" role="group" aria-label="工作区操作">
-          <button id="new-workspace" class="secondary icon-button" aria-label="新建工作区" title="新建工作区">
-            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 10V7a2 2 0 0 0-2-2h-6l-2-2H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7M17 13v8M13 17h8"/></svg>
-          </button>
-          <button id="open-workspace" class="secondary icon-button" aria-label="打开工作区" title="打开已有工作区">
-            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 11V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v3M3 11h18l-3 9H5z"/></svg>
-          </button>
-        </div>
-      </div>
-      <h2 id="workspace-name">尚未选择工作区</h2>
-      <p class="muted" id="workspace-path">创建或打开一个工作区，开始创作。</p>
-      <div class="divider"></div>
-      <div class="history-summary"><span id="job-count" title="当前工作区的画面数量" aria-label="画面数量">0</span></div>
-      <div id="history" class="history"><p class="muted">生成的视频会显示在这里。</p></div>
-      <div class="sidebar-bottom">
-        <button id="new-scene" class="primary" title="新建独立的创作画面；当前生成完成后可用" disabled>
-          <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg>
-          新建画面
-        </button>
-      </div>
-    </aside>
-    <section class="content">
+  <main id="studio-layout" class="studio-layout canvas-mode">
+    <section class="content canvas-mode">
       <div id="notice" class="notice hidden" role="status"></div>
-      <section id="generation-progress" class="card generation-progress hidden" aria-label="当前生成进度">
-        <div class="progress-heading">
-          <strong id="progress-phase" role="status"></strong>
-          <span id="generation-elapsed"></span>
-        </div>
-        <p id="progress-prompt"></p>
-        <div id="generation-bar" class="spectrum-track" role="progressbar" aria-label="生成阶段进度" aria-valuemin="0" aria-valuemax="10">
-          <div id="generation-fill" class="spectrum-fill"><span class="spectrum-tip"></span></div>
-        </div>
-        <div class="progress-stages" aria-hidden="true">
-          <span data-phase="preparing">准备</span><span data-phase="sampling">采样</span><span data-phase="decoding">解码</span><span data-phase="encoding">导出</span>
-        </div>
-        <p id="progress-latest" class="progress-latest hidden" aria-label="最新生成输出"></p>
-        <div class="progress-footer">
-          <span id="progress-caption"></span>
-          <div class="progress-actions">
-            <button id="active-scene" class="secondary small" title="切换到正在生成的画面">查看生成画面</button>
-            <button id="cancel-generation" class="secondary icon-button generation-stop" aria-label="终止生成" title="终止当前生成，需确认" disabled>
-              <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg>
-            </button>
-          </div>
-        </div>
-      </section>
-      <div id="scene-view" class="scene-view">
-      <div class="scene-heading"><h2 id="scene-title">新建画面</h2><span id="scene-status" class="muted"></span></div>
-      <div class="card form">
-        <p id="deployment-summary" class="muted"></p>
-        <fieldset id="kind" class="kind-options">
-          <legend>创作类型</legend>
-          <label><input id="kind-video" type="radio" name="kind" value="video" checked>视频 · MiniMax H3</label>
-          <label><input id="kind-image" type="radio" name="kind" value="image">图片 · MiniMax-H3-Image</label>
-        </fieldset>
-        <p id="image-hint" class="hint hidden">图片使用独立模型，固定 6 步，输出单张 PNG；不生成音频。首次使用请在设置中下载图片模型。</p>
+      <div id="node-editor" class="card form hidden">
+        <div class="node-editor-heading"><span>节点编辑</span><button id="finish-node-edit" class="secondary small" type="button">完成编辑</button></div>
         <label for="prompt">提示词</label>
-        <textarea id="prompt" maxlength="14000" placeholder="例如：A giant panda walks through a lush bamboo forest after rain..."></textarea>
+        <div class="node-prompt-wrap">
+          <textarea id="prompt" maxlength="14000" placeholder="描述你想要生成的画面、主体动作、光线与镜头…"></textarea>
+          <button id="node-polish" class="node-polish hidden" type="button" aria-label="AI 润色提示词" title="AI 润色：优化当前提示词">
+            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5ZM20 2v5m-2.5-2.5h5"/></svg>
+          </button>
+        </div>
         <div class="prompt-footer"><span>画面越具体，结果通常越可控</span><span id="prompt-count">0 / 7000</span></div>
-        <div class="divider"></div>
         <div class="settings">
-          <div><label for="preset">画面尺寸</label><select id="preset"><option value="640x384">640 × 384 · 快速</option><option value="960x544">960 × 544 · 清晰</option><option value="1088x608">1088 × 608 · 高清</option><option value="custom">自定义</option></select></div>
+          <div class="node-model-control"><label for="node-model">模型</label><select id="node-model"><option value="video">MiniMax H3</option></select></div>
+          <div><label for="preset">画面尺寸</label><select id="preset"><option value="640x384">640 × 384</option><option value="960x544">960 × 544</option><option value="1088x608">1088 × 608</option><option value="custom">自定义</option></select></div>
           <div><label for="width">宽度</label><input id="width" type="number" min="256" max="1344" step="32" value="640"></div>
           <div><label for="height">高度</label><input id="height" type="number" min="256" max="1344" step="32" value="384"></div>
           <div><label for="seed">种子</label><input id="seed" type="number" min="-1" max="2147483647" value="-1"></div>
         </div>
         <div class="output-settings">
           <div><label for="duration">视频时长</label><select id="duration"><option value="5">5 秒</option><option value="10">10 秒</option><option value="14">14 秒</option><option value="15" disabled>15 秒（旧记录）</option></select></div>
-          <div><label for="format">视频格式</label><select id="format"><option value="webm">WebM</option><option value="mp4">MP4</option></select></div>
+          <div><label for="format">视频格式</label><select id="format"><option value="mp4">MP4</option><option value="webm">WebM</option></select></div>
           <div><label for="audio">声音</label><select id="audio"><option value="on">有声视频</option><option value="off">无声视频（仅画面）</option></select></div>
         </div>
-        <p class="hint">宽高须为 32 的倍数：视频 256–1344，图片 512–2048；-1 表示随机。旧的 15 秒及大尺寸视频仍可查看，但不能用于新任务。更大画布可能显存不足；无声模式只移除成片音轨。</p>
         <div class="bottom-actions">
+          <button id="show-video" class="secondary hidden" title="在文件管理器中定位作品">显示文件</button>
           <button id="reset-scene" class="secondary hidden" title="删除当前作品与日志，保留提示词和参数供修改后重新生成">清空作品并重新编辑</button>
           <button id="clear-prompt" class="secondary" title="清空当前草稿的提示词，不删除其他作品">清空提示词</button>
-          <button id="generate" class="primary" title="使用当前画面的提示词和选项生成视频">
-            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 3 2.5 6.5L18 12l-6.5 2.5L9 21l-2.5-6.5L0 12l6.5-2.5zM20 2v6M17 5h6"/></svg>
+          <button id="generate" class="primary" title="使用当前节点的提示词和参数开始生成">
+            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 2.5 6.5L18 12l-6.5 2.5L9 21l-2.5-6.5L0 12l6.5-2.5zM20 2v6M17 5h6"/></svg>
             开始生成
           </button>
         </div>
+        <p id="node-workspace-hint" class="hint">请先在顶部目录树中选择工作区，再开始创作。</p>
+        <section id="node-assistant-result" class="node-assistant-result hidden" aria-label="AI 提示词优化">
+          <p id="node-assistant-status" role="status" aria-live="polite"></p>
+          <details id="node-assistant-thinking" class="thinking-process hidden"><summary>思考过程</summary><pre></pre></details>
+          <pre id="node-assistant-prompt"></pre>
+          <button id="node-assistant-apply" class="secondary small hidden" type="button">应用优化提示词</button>
+        </section>
       </div>
-      <div class="card result">
-        <div class="title-row">
-          <div><div class="section-label">OUTPUT</div><h2>作品预览</h2></div>
-          <div class="result-actions">
-            <button id="show-video" class="secondary icon-button" aria-label="显示文件" title="在文件管理器中定位视频" disabled>
-              <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>
-            </button>
-          </div>
-        </div>
-        <div id="preview-empty" class="preview-empty"><div class="play-icon">▶</div><strong>你的作品将出现在这里</strong><span>生成完成后，可在此播放或在工作区查看文件。</span></div>
-        <video id="preview" controls class="hidden"></video>
-        <img id="image-preview" class="hidden image-preview" alt="MiniMax-H3-Image 生成的图片">
-        <div id="job-detail" class="job-detail hidden"></div>
-      </div>
-      </div>
-      <section id="timeline-view" class="card timeline-view hidden" aria-label="画面画布">
-        <div class="timeline-heading">
-          <div><h2>画面画布</h2><p class="muted">自由布局 · 按时间连线</p></div>
-          <span id="timeline-count" class="badge"></span>
-        </div>
-        <div id="timeline-canvas" class="canvas-viewport" tabindex="0" role="region" aria-label="可缩放和平移的画面画布" aria-describedby="canvas-help">
+      <section id="timeline-view" class="card timeline-view" aria-label="节点画布">
+        <div id="timeline-canvas" class="canvas-viewport" tabindex="0" role="region" aria-label="可缩放和平移的节点画布" aria-describedby="canvas-help">
           <div id="timeline-world" class="canvas-world">
             <svg class="canvas-connections" aria-hidden="true">
-              <defs>
-                <marker id="canvas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="#ad9cf3" stroke-width="1.5"/></marker>
-              </defs>
+              <defs><marker id="canvas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="#a9b5b5" stroke-width="1.5"/></marker></defs>
               <g id="timeline-links"></g>
             </svg>
-            <ol id="timeline-track" class="timeline-track" aria-label="按创建时间从早到晚连接的视频卡片"></ol>
+            <ol id="timeline-track" class="timeline-track" aria-label="可手动连接的视频与图片节点"></ol>
           </div>
-          <p id="timeline-empty" class="muted hidden">还没有画面，点击左下角「新建画面」开始创作。</p>
+        </div>
+        <div id="node-editor-layer"></div>
+        <div id="canvas-context-menu" class="canvas-context-menu hidden" role="menu" aria-label="新建画布节点">
+          <div class="canvas-submenu">
+            <button id="canvas-new" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="canvas-new-menu">
+              <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新建</span>
+              <svg class="menu-chevron button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
+            <div id="canvas-new-menu" class="canvas-new-menu hidden" role="menu" aria-label="节点类型">
+              <button id="canvas-add-video" type="button" role="menuitem"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg><span>视频节点</span></button>
+              <button id="canvas-add-image" type="button" role="menuitem"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>图片节点</span></button>
+            </div>
+          </div>
         </div>
         <div class="canvas-footer">
-          <p id="canvas-help" class="muted">滚轮缩放 · 拖动空白平移<br>拖动卡片手柄移动 · 空格＋拖动平移</p>
+          <p id="canvas-help" class="muted">滚轮缩放 · 拖动空白平移<br>输出端口连到输入端口 · 右键端口断开</p>
           <div class="canvas-tools" role="group" aria-label="画布视图操作">
             <button id="canvas-zoom-out" class="secondary icon-button" title="缩小（－）" aria-label="缩小画布"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
             <button id="canvas-reset" class="secondary canvas-scale" title="恢复 100%（0）" aria-label="恢复百分之百缩放">100%</button>
             <button id="canvas-zoom-in" class="secondary icon-button" title="放大（＋）" aria-label="放大画布"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
-            <button id="canvas-fit" class="secondary icon-button" title="适配全部画面（Home）" aria-label="适配全部画面"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg></button>
-            <button id="canvas-arrange" class="secondary icon-button" title="按时间重新排列画面" aria-label="按时间重新排列画面"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/></svg></button>
+            <button id="canvas-fit" class="secondary icon-button" title="适配全部节点（Home）" aria-label="适配全部节点"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg></button>
+            <button id="canvas-arrange" class="secondary icon-button" title="按时间重新排列节点" aria-label="按时间重新排列节点"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/></svg></button>
           </div>
         </div>
       </section>
     </section>
-    <aside id="chat-panel" class="assistant-panel" aria-label="本地创作助手">
-      <div id="chat-heading" class="chat-panel-heading">
-        <div><h2>创作助手</h2><p id="assistant-model" class="muted"></p></div>
-      </div>
-      <div id="chat-body" class="chat-body">
-        <p class="hint">描述想法，让本地模型扩写提示词或规划镜头。思考过程实时显示，结束后自动折叠；回复不会自动启动生成。</p>
-        <div id="chat-history" class="chat-history" role="log" aria-label="创作对话" aria-live="polite"></div>
-        <form id="chat-form">
-          <textarea id="chat-input" maxlength="8000" required aria-label="描述你的创作想法，Enter 发送，Shift+Enter 换行" placeholder="描述你的创作想法…&#10;Enter 发送 · Shift+Enter 换行"></textarea>
-        </form>
-      </div>
-    </aside>
   </main>
   <template id="timeline-card-template">
     <li class="timeline-node">
+      <div class="timeline-node-label"><span class="timeline-node-label-icon">▶</span><span class="timeline-node-label-text">视频节点</span></div>
       <article class="timeline-card">
         <div class="timeline-card-heading">
-          <button class="canvas-drag" title="拖动画面；聚焦后可用方向键移动" aria-label="移动画面">
-            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/></svg>
-          </button>
-          <button class="timeline-open" title="打开这个创作画面">
-            <span class="timeline-index"></span><span class="timeline-card-title"></span>
-            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3h7v7m0-7-9 9M10 5H4v15h15v-6"/></svg>
-          </button>
+          <button class="canvas-drag" title="拖动节点；聚焦后可用方向键移动" aria-label="移动节点"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/></svg></button>
+          <button class="timeline-open" title="编辑节点"><span class="timeline-index"></span><span class="timeline-card-title"></span></button>
+          <button class="node-info" type="button" aria-label="节点信息"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg></button>
         </div>
-        <div class="timeline-media">
-          <video controls preload="metadata" class="hidden"></video>
-          <img class="hidden" alt="生成的图片">
-          <div class="timeline-placeholder"></div>
+        <div class="timeline-media"><video controls preload="metadata" class="hidden"></video><img class="hidden" alt="生成的图片"><button type="button" class="timeline-placeholder" aria-label="编辑节点提示词与参数"></button></div>
+        <div class="node-progress hidden">
+          <div class="node-progress-heading"><strong role="status"></strong><span class="node-elapsed"></span></div>
+          <div class="node-progress-track" role="progressbar" aria-label="节点生成阶段进度" aria-valuemin="0" aria-valuemax="100"><div class="node-progress-fill"></div></div>
+          <p class="node-progress-caption"></p><pre class="node-progress-output hidden"></pre>
+          <button type="button" class="secondary small node-cancel">终止生成</button>
         </div>
         <div class="timeline-details"><p class="timeline-meta"></p><time></time><p class="timeline-status"></p></div>
       </article>
+      <button class="node-port node-input" data-port="input" type="button" aria-label="视频输入端口" title="视频输入：连接上一个视频的输出；右键断开"></button>
+      <button class="node-port node-output" data-port="output" type="button" aria-label="视频输出端口" title="视频输出：拖动或点击连接下一个视频的输入；右键断开"></button>
+      <div class="node-info-tooltip" role="tooltip"><strong class="node-info-model"></strong><p class="node-info-prompt"></p></div>
     </li>
   </template>
-  <dialog id="create-dialog">
-    <form method="dialog">
-      <h2>新建工作区</h2>
-      <p class="muted">输入名称后选择父目录，应用会创建新的工作区文件夹。</p>
-      <label for="workspace-input">工作区名称</label>
-      <input id="workspace-input" maxlength="100" placeholder="例如：我的视频">
-      <div class="dialog-actions">
-        <button value="cancel" class="secondary" title="取消创建工作区">
-          <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M6 18 18 6"/></svg>
-          取消
-        </button>
-        <button id="create-confirm" value="default" class="primary" title="选择新工作区的父目录">
-          <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 11V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v3M3 11h18l-3 9H5z"/></svg>
-          选择父目录
-        </button>
-      </div>
-    </form>
+  <dialog id="workspace-dialog" aria-labelledby="workspace-dialog-title">
+    <div class="directory-heading"><h2 id="workspace-dialog-title">工作区目录</h2><button id="directory-close" class="secondary icon-button" aria-label="关闭目录树"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+    <div class="directory-toolbar">
+      <button id="directory-root" class="secondary small"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h7l2 2h9v13H3Z"/></svg>选择根目录</button>
+      <span id="directory-root-path" class="muted"></span>
+      <button id="directory-add" class="secondary icon-button" aria-label="新建子目录" title="在选中目录下新建子目录"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10V7h-8l-2-2H3v15h8M17 13v8M13 17h8"/></svg></button>
+      <button id="directory-delete" class="secondary icon-button" aria-label="删除选中目录" title="删除选中的空目录或工作区，需确认"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button>
+    </div>
+    <form id="directory-create-form" class="directory-create-row hidden"><label for="directory-name">子目录名称</label><input id="directory-name" maxlength="100" required placeholder="输入目录名称"><button class="secondary small" type="submit">创建目录</button></form>
+    <p id="directory-error" class="directory-error hidden" role="alert"></p>
+    <ul id="directory-tree" role="tree" aria-label="工作区目录树"></ul>
+    <p id="directory-selected" class="muted">请选择目录</p>
+    <p class="directory-help">目录即工作区。首次打开会创建工作区元数据和 jobs 目录，不修改其他文件。删除需确认，含非本应用文件的目录会受到保护。</p>
+    <div class="directory-footer"><button id="directory-open" class="primary">打开选中目录</button></div>
   </dialog>
+  <template id="directory-row-template">
+    <li role="treeitem" tabindex="-1" aria-selected="false" aria-expanded="false">
+      <div class="directory-row">
+        <button class="directory-expand" tabindex="-1" aria-label="展开目录"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+        <svg class="button-icon directory-folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h7l2 2h9v13H3Z"/></svg>
+        <span class="directory-label"></span><span class="directory-badge hidden">工作区</span>
+      </div>
+      <ul role="group" class="hidden"></ul>
+    </li>
+  </template>
   <script src="scrollbars.js"></script>
   <script type="module" src="renderer.js"></script>
 </body>

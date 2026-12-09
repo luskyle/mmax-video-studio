@@ -75,6 +75,9 @@ else:
 
 test('workspaces persist settings and reject invalid locations and dimensions', t => {
   const { root, model } = fixture(t);
+  const missingModel = path.join(root, 'missing-model');
+  const workspaceWithoutModel = createWorkspace(root, '未配置模型', missingModel);
+  assert.equal(workspaceWithoutModel.name, '未配置模型');
   const workspace = createWorkspace(root, '测试空间', model);
   const settings = { width: 1088, height: 608, seed: 42, duration: 10, format: 'mp4', audio: false };
   saveSettings(workspace, settings);
@@ -100,7 +103,7 @@ test('old workspace settings and jobs retain playable WebM outputs', t => {
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id, ...settings, status: 'completed', prompt: 'legacy', createdAt: new Date().toISOString() }));
   fs.writeFileSync(path.join(dir, 'video.webm'), 'legacy video');
-  assert.deepEqual(workspaceAt(workspace.root, model).settings, { ...DEFAULTS, ...settings });
+  assert.deepEqual(workspaceAt(workspace.root, model).settings, { ...DEFAULTS, ...settings, format: 'webm' });
   const [job] = loadJobs(workspace);
   assert.equal(job.audio, true);
   assert.equal(job.duration, 5);
@@ -186,9 +189,9 @@ test('successful jobs keep all outputs and logs in the workspace', async t => {
   const [finished] = loadJobs(workspace);
   assert.equal(finished.status, 'completed');
   const dir = path.join(workspace.root, 'jobs', job.id);
-  assert.equal(fs.readFileSync(path.join(dir, 'video.webm'), 'utf8'), 'converted');
+  assert.equal(fs.readFileSync(path.join(dir, 'video.mp4'), 'utf8'), 'converted');
   assert.match(fs.readFileSync(path.join(dir, 'generation.log'), 'utf8'), /sampling completed/);
-  assert.match(videoUrl(workspace, job.id), /video\.webm$/);
+  assert.match(videoUrl(workspace, job.id), /video\.mp4$/);
   assert.deepEqual(fs.readdirSync(model).sort(), ['build-deps', 'deploy.py', 'generate.sh', 'models']);
   assert.throws(() => videoUrl(workspace, '../escape'), /编号/);
 });

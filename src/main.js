@@ -6,16 +6,19 @@ const path = require('node:path');
 const workspaceApi = require('./workspace');
 const deployment = require('./deployment');
 const assistant = require('./assistant');
+const { DirectoryTree } = require('./directories');
 
 const DEFAULT_MODEL_ROOT = path.join(app.getPath('home'), 'apps', 'minimax');
 let window;
 let workspace = null;
+let directoryTree = null;
 let generator;
 let modelRoot = DEFAULT_MODEL_ROOT;
 let deploymentOptions = deployment.validateOptions();
 let deploymentTask;
 let assistantOptions = { ...assistant.DEFAULTS };
 let assistantActive = false;
+let exportActive = false;
 let assistantPending = null;
 const conversations = new Map();
 
@@ -27,7 +30,8 @@ function state() {
   if (!workspace) return { workspace: null, jobs: [], active: generator.active || deploymentTask.state.running, ...deploymentState };
   if (!generator.active) workspaceApi.reconcileJobs(workspace);
   const jobs = workspaceApi.loadJobs(workspace);
-  return { workspace, jobs, active: generator.active || deploymentTask.state.running || assistantActive || jobs.some(job => job.status === 'running'), ...deploymentState };
+  return { workspace, jobs, canvas: workspaceApi.loadCanvas(workspace),
+    active: generator.active || deploymentTask.state.running || assistantActive || exportActive || jobs.some(job => job.status === 'running'), ...deploymentState };
 }
 
 function requireWorkspace() {
@@ -65,7 +69,7 @@ function deploymentStatus() {
 }
 
 function ensureIdle() {
-  if (state().active) throw new Error('生成、部署或创作助手正在运行，请等待完成后再修改配置或工作区。');
+  if (state().active) throw new Error('生成、导出、部署或创作助手正在运行，请等待完成后再修改配置或工作区。');
 }
 
 async function deleteRecord(current, id) {
@@ -148,6 +152,7 @@ function registerHandlers() {
     const options = selected === modelRoot ? deploymentOptions : deployment.validateOptions();
     rememberModelRoot(selected, options);
     modelRoot = selected;
+    directoryTree = null;
     deploymentOptions = options;
     generator.modelRoot = selected;
     generator.options = options;
@@ -190,30 +195,75 @@ function registerHandlers() {
   });
   ipcMain.handle('page:settings', () => window.loadFile(path.join(__dirname, 'settings.html')));
   ipcMain.handle('page:home', () => window.loadFile(path.join(__dirname, 'index.html')));
-  ipcMain.handle('workspace:create', async (_event, name) => {
+  ipcMain.handle('directories:root', async (_event, choose = false) => {
     ensureIdle();
-    const result = await dialog.showOpenDialog(window, { title: '选择工作区的父目录', properties: ['openDirectory', 'createDirectory'] });
-    if (result.canceled) return state();
-    workspace = workspaceApi.createWorkspace(result.filePaths[0], name, modelRoot);
+    let root = directoryTree?.root || (workspace ? path.dirname(workspace.root) : app.getPath('documents'));
+    if (choose || !fs.existsSync(root)) {
+      const result = await dialog.showOpenDialog(window, { title: '选择工作区目录树的根目录', properties: ['openDirectory'] });
+      if (result.canceled) return null;
+      ensureIdle();
+      root = result.filePaths[0];
+    }
+    directoryTree = new DirectoryTree(root, modelRoot, [
+      app.getPath('home'), app.getPath('documents'), app.getPath('desktop'), app.getPath('downloads'),
+      app.getPath('userData'), app.getAppPath()
+    ]);
+    return directoryTree.list();
+  });
+  const tree = () => {
+    ensureIdle();
+    if (!directoryTree) throw new Error('请先打开工作区目录树。');
+    return directoryTree;
+  };
+  ipcMain.handle('directories:list', (_event, directory) => tree().list(directory));
+  ipcMain.handle('directories:create', (_event, parent, name) => tree().create(parent, name));
+  ipcMain.handle('directories:open', (_event, directory) => {
+    workspace = tree().open(directory);
     remember(workspace.root);
     return state();
   });
-  ipcMain.handle('workspace:open', async () => {
-    ensureIdle();
-    const result = await dialog.showOpenDialog(window, { title: '打开 MMax Video Studio 工作区', properties: ['openDirectory'] });
-    if (result.canceled) return state();
-    workspace = workspaceApi.workspaceAt(result.filePaths[0], modelRoot);
-    remember(workspace.root);
-    return state();
+  ipcMain.handle('directories:delete', async (_event, directory) => {
+    const currentTree = tree();
+    const target = currentTree.removal(directory);
+    const result = await dialog.showMessageBox(window, {
+      type: 'warning', title: '删除目录',
+      message: target.workspace ? '删除这个工作区目录及其中的全部创作记录、作品和草稿？' : '删除这个空目录？',
+      detail: `${target.path}\n删除后无法恢复，不影响其他目录。`,
+      buttons: ['取消', '删除目录'], defaultId: 0, cancelId: 0
+    });
+    if (result.response !== 1) return { removed: false, state: state() };
+    if (tree() !== currentTree) throw new Error('目录树已切换，请重新选择。');
+    currentTree.remove(target.path);
+    conversations.delete(target.path);
+    if (workspace?.root === target.path) {
+      workspace = null;
+      fs.rmSync(path.join(app.getPath('userData'), 'last-workspace.json'), { force: true });
+    }
+    return { removed: true, state: state() };
   });
   ipcMain.handle('workspace:settings', (_event, settings) => {
     workspaceApi.saveSettings(requireWorkspace(), settings);
     return state();
   });
-  ipcMain.handle('scene:new', () => {
+  ipcMain.handle('canvas:save', (_event, root, canvas) => {
+    const current = requireWorkspace();
+    if (current.root !== root) throw new Error('工作区已切换，不能保存到其他工作区。');
+    return workspaceApi.saveCanvas(current, canvas);
+  });
+  ipcMain.handle('canvas:export', async () => {
     ensureIdle();
-    requireWorkspace();
-    return state();
+    const current = requireWorkspace();
+    workspaceApi.exportPlan(current);
+    const result = await dialog.showOpenDialog(window, { title: '选择视频导出目录', properties: ['openDirectory', 'createDirectory'] });
+    if (result.canceled) return null;
+    ensureIdle();
+    if (workspace !== current) throw new Error('工作区已切换，请重新导出。');
+    exportActive = true;
+    try {
+      const exported = await workspaceApi.exportVideos(current, result.filePaths[0], modelRoot, deploymentOptions);
+      shell.showItemInFolder(exported.files[0].path);
+      return exported;
+    } finally { exportActive = false; }
   });
   ipcMain.handle('scene:reset', async (_event, id) => {
     ensureIdle();
@@ -233,9 +283,14 @@ function registerHandlers() {
     workspaceApi.deleteJob(current, id);
     return { ...state(), resetDraft: { prompt: job.prompt, settings } };
   });
-  ipcMain.handle('generation:start', (_event, prompt, settings) => {
+  ipcMain.handle('generation:start', (_event, prompt, settings, sourceId) => {
     ensureIdle();
-    const job = generator.start(requireWorkspace(), prompt, settings);
+    const current = requireWorkspace();
+    if (sourceId && !workspaceApi.loadCanvas(current).nodes.some(node => node.id === sourceId && node.id.startsWith('draft'))) {
+      throw new Error('找不到生成来源草稿，请重新选择节点。');
+    }
+    const job = generator.start(current, prompt, settings);
+    if (sourceId) workspaceApi.replaceCanvasDraft(current, sourceId, job.id);
     return { ...state(), startedId: job.id };
   });
   ipcMain.handle('generation:cancel', async (_event, id) => {
@@ -304,9 +359,9 @@ if (!app.requestSingleInstanceLock()) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', event => event.preventDefault());
     window.on('close', event => {
-      if (generator.active || deploymentTask.state.running || assistantActive) {
+      if (generator.active || deploymentTask.state.running || assistantActive || exportActive) {
         event.preventDefault();
-        dialog.showMessageBox(window, { type: 'info', message: '生成、部署或创作助手正在运行，请等待完成后再关闭应用。' });
+        dialog.showMessageBox(window, { type: 'info', message: '生成、导出、部署或创作助手正在运行，请等待完成后再关闭应用。' });
       }
     });
     const last = path.join(app.getPath('userData'), 'last-workspace.json');

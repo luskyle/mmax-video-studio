@@ -27,6 +27,7 @@ jobs:
           node -e "require('node:assert/strict').equal(process.env.GITHUB_REF_NAME, 'v' + require('./package.json').version)"
           test -s "docs/releases/${GITHUB_REF_NAME}.md"
       - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm run check
       - run: npm test
       - run: npm run package:linux

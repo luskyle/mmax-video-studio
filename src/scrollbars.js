@@ -1,7 +1,7 @@
 'use strict';
 
 (() => {
-  const selector = '.content, .history, .chat-history, .thinking-process pre, .progress-latest, .deployment-log, textarea';
+  const selector = '.content, .history, .chat-history, #node-editor, .thinking-process pre, .progress-latest, .deployment-log, textarea';
   const areas = new Map();
   let frame = 0;
   let nextId = 0;
