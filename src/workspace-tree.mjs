@@ -1,3 +1,5 @@
+import { noticeText } from './notices.mjs';
+
 const $ = id => document.getElementById(id);
 
 export class WorkspaceTree {
@@ -74,7 +76,7 @@ export class WorkspaceTree {
     this.controls();
     try { await callback(); }
     catch (error) {
-      $('directory-error').textContent = error.message;
+      $('directory-error').textContent = noticeText(error.message);
       $('directory-error').classList.remove('hidden');
     } finally { this.busy = false; this.controls(); }
   }

@@ -11,11 +11,14 @@
     "start": "electron .",
     "install:electron": "node node_modules/electron/install.js",
     "test": "node --test",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/assistant.js && node --check src/workspace.js && node --check src/directories.js && node --check src/deployment.js && node --input-type=module --check < src/renderer.js && node --check src/workspace-tree.mjs && node --check src/canvas.mjs && node --check src/graph.mjs && node --check src/scrollbars.js && node --check src/settings.js && node --check scripts/package-linux.mjs && node --check scripts/smoke.mjs && node --check scripts/card-smoke.mjs && node --check scripts/verify-deb.mjs",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/assistant.js && node --check src/assistant-config.js && node --check src/copilot-assistant.js && node --check src/workspace.js && node --check src/directories.js && node --check src/deployment.js && node --input-type=module --check < src/renderer.js && node --check src/notices.mjs && node --check src/workspace-tree.mjs && node --check src/canvas.mjs && node --check src/graph.mjs && node --check src/scrollbars.js && node --input-type=module --check < src/settings.js && node --check scripts/package-linux.mjs && node --check scripts/smoke.mjs && node --check scripts/card-smoke.mjs && node --check scripts/verify-deb.mjs",
     "package:linux": "npm run install:electron && node scripts/package-linux.mjs",
     "test:smoke": "node scripts/smoke.mjs",
     "test:cards": "node scripts/card-smoke.mjs",
     "test:deb": "node scripts/verify-deb.mjs"
+  },
+  "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.10"
   },
   "devDependencies": {
     "electron": "^45.4.1",

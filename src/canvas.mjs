@@ -301,7 +301,7 @@ export class SceneCanvas {
       return;
     }
     this.cancelConnection();
-    if (event.target.closest('.node-info, .node-info-tooltip')) return;
+    if (event.target.closest('.node-info, .node-info-tooltip, .node-delete')) return;
     const handle = event.target.closest('.canvas-drag, .timeline-card-heading, .timeline-placeholder');
     const pan = event.button === 1 || this.spaceHeld || !event.target.closest('.timeline-node');
     if (!pan && !handle) return;

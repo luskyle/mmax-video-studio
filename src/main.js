@@ -1,12 +1,17 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const workspaceApi = require('./workspace');
 const deployment = require('./deployment');
 const assistant = require('./assistant');
 const { DirectoryTree } = require('./directories');
+const { AssistantConfig } = require('./assistant-config');
+const { CopilotAssistant } = require('./copilot-assistant');
+
+// Keep Linux desktop rendering independent of Mesa/NVIDIA driver availability.
+if (process.platform === 'linux') app.disableHardwareAcceleration();
 
 const DEFAULT_MODEL_ROOT = path.join(app.getPath('home'), 'apps', 'minimax');
 let window;
@@ -16,7 +21,8 @@ let generator;
 let modelRoot = DEFAULT_MODEL_ROOT;
 let deploymentOptions = deployment.validateOptions();
 let deploymentTask;
-let assistantOptions = { ...assistant.DEFAULTS };
+let assistantConfig;
+let copilot;
 let assistantActive = false;
 let exportActive = false;
 let assistantPending = null;
@@ -25,12 +31,12 @@ const conversations = new Map();
 function state() {
   const deploymentState = { modelRoot, deploymentOptions, maintenance: deploymentTask.state,
     generation: { id: generator.task?.job.id || null },
-    assistant: { options: assistantOptions, busy: assistantActive, messages: conversations.get(workspace?.root) || [],
+    assistant: { options: assistantConfig.publicOptions(), busy: assistantActive, messages: conversations.get(workspace?.root) || [],
       pending: assistantPending?.root === workspace?.root ? assistantPending : null } };
-  if (!workspace) return { workspace: null, jobs: [], active: generator.active || deploymentTask.state.running, ...deploymentState };
+  if (!workspace) return { workspace: null, jobs: [], active: generator.active || deploymentTask.state.running || assistantActive, ...deploymentState };
   if (!generator.active) workspaceApi.reconcileJobs(workspace);
   const jobs = workspaceApi.loadJobs(workspace);
-  return { workspace, jobs, canvas: workspaceApi.loadCanvas(workspace),
+  return { workspace, jobs, canvas: workspaceApi.loadCanvas(workspace), canvasSaved: fs.existsSync(path.join(workspace.root, '.mmax-canvas.json')),
     active: generator.active || deploymentTask.state.running || assistantActive || exportActive || jobs.some(job => job.status === 'running'), ...deploymentState };
 }
 
@@ -74,35 +80,71 @@ function ensureIdle() {
 
 async function deleteRecord(current, id) {
   ensureIdle();
+  const draft = workspaceApi.loadCanvas(current).nodes.find(node => node.id === id && node.settings);
+  if (!draft && !workspaceApi.loadJobs(current).some(job => job.id === id)) throw new Error('找不到要删除的节点。');
   const result = await dialog.showMessageBox(window, {
     type: 'warning',
     title: '删除创作记录',
-    message: '删除这条创作记录及其作品、原始文件和日志？',
-    detail: '删除后无法恢复，其他创作记录不受影响。',
+    message: draft ? '删除这个草稿节点？' : '删除这个节点及其作品、原始文件和日志？',
+    detail: '删除后无法恢复，与该节点相连的连线也会移除，其他节点不受影响。',
     buttons: ['取消', '删除记录和文件'],
     defaultId: 0,
     cancelId: 0
   });
-  if (result.response !== 1) return;
+  if (result.response !== 1) return false;
   ensureIdle();
   if (workspace !== current) throw new Error('工作区已切换，请重新选择要删除的记录。');
-  workspaceApi.deleteJob(current, id);
+  if (draft) {
+    const canvas = workspaceApi.loadCanvas(current);
+    workspaceApi.saveCanvas(current, {
+      nodes: canvas.nodes.filter(node => node.id !== id),
+      connections: canvas.connections.filter(edge => edge.from !== id && edge.to !== id)
+    });
+  } else workspaceApi.deleteJob(current, id);
   window.webContents.send('generation:event', { type: 'deleted', id });
+  return true;
 }
 
 function registerHandlers() {
+  const copilotAction = async callback => {
+    ensureIdle();
+    assistantActive = true;
+    try { return await callback(); }
+    finally { assistantActive = false; }
+  };
   ipcMain.handle('state', () => state());
-  ipcMain.handle('assistant:options', () => assistantOptions);
+  ipcMain.handle('assistant:options', () => assistantConfig.publicOptions());
   ipcMain.handle('assistant:save', async (_event, input) => {
     ensureIdle();
-    const options = assistant.validateOptions(input);
-    const file = path.join(app.getPath('userData'), 'assistant.json');
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(options, null, 2));
-    fs.renameSync(`${file}.tmp`, file);
-    assistantOptions = options;
+    const previous = JSON.stringify(assistantConfig.requestOptions());
+    const options = assistantConfig.save(input);
+    if (JSON.stringify(assistantConfig.requestOptions()) !== previous) {
+      conversations.clear();
+      assistantPending = null;
+    }
     return options;
   });
-  ipcMain.handle('assistant:check', () => { ensureIdle(); return assistant.check(assistantOptions); });
+  ipcMain.handle('assistant:check', () => copilotAction(() => assistant.check(assistantConfig.requestOptions(), copilot)));
+  ipcMain.handle('copilot:status', () => copilotAction(() => copilot.status()));
+  ipcMain.handle('copilot:models', () => copilotAction(() => copilot.models()));
+  ipcMain.handle('copilot:login', () => copilotAction(async () => {
+    const result = await copilot.beginLogin();
+    conversations.clear();
+    assistantPending = null;
+    return result;
+  }));
+  ipcMain.handle('copilot:finish-login', () => copilotAction(async () => {
+    const result = await copilot.finishLogin();
+    conversations.clear();
+    assistantPending = null;
+    return result;
+  }));
+  ipcMain.handle('copilot:cancel-login', () => copilot.cancelLogin());
+  ipcMain.handle('copilot:open-login', () => {
+    const url = copilot.login?.verificationUri;
+    if (!url) throw new Error('请先获取 GitHub 授权码。');
+    return shell.openExternal(url);
+  });
   ipcMain.handle('assistant:clear', () => {
     ensureIdle();
     conversations.delete(requireWorkspace().root);
@@ -120,11 +162,11 @@ function registerHandlers() {
     };
     notify({ type: 'started', pending: assistantPending });
     try {
-      const { thinking, ...reply } = await assistant.chat(assistantOptions, history, input, progress => {
+      const { thinking, ...reply } = await assistant.chat(assistantConfig.requestOptions(), history, input, progress => {
         assistantPending.phase = progress.phase;
         if (progress.text) assistantPending.thinking += progress.text;
         notify({ type: 'progress', ...progress });
-      });
+      }, copilot);
       conversations.set(current.root, [...history, { role: 'user', text: input.text.trim() },
         { role: 'assistant', reply, kind: input.kind, thinking }].slice(-24));
       assistantPending = null;
@@ -308,6 +350,10 @@ function registerHandlers() {
     await generator.cancel(current, id);
     return state();
   });
+  ipcMain.handle('generation:delete', async (_event, id) => {
+    const removed = await deleteRecord(requireWorkspace(), id);
+    return { removed, state: state() };
+  });
   ipcMain.handle('generation:menu', (_event, id) => {
     const current = requireWorkspace();
     const snapshot = state();
@@ -334,8 +380,8 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     modelRoot = loadModelRoot();
-    const assistantFile = path.join(app.getPath('userData'), 'assistant.json');
-    if (fs.existsSync(assistantFile)) assistantOptions = assistant.validateOptions(JSON.parse(fs.readFileSync(assistantFile, 'utf8')));
+    assistantConfig = new AssistantConfig(path.join(app.getPath('userData'), 'assistant.json'), safeStorage);
+    copilot = new CopilotAssistant(path.join(app.getPath('userData'), 'copilot'));
     generator = new workspaceApi.Generator(modelRoot, event => {
       if (window && !window.isDestroyed()) window.webContents.send('generation:event', event);
     });
@@ -361,7 +407,7 @@ if (!app.requestSingleInstanceLock()) {
     window.on('close', event => {
       if (generator.active || deploymentTask.state.running || assistantActive || exportActive) {
         event.preventDefault();
-        dialog.showMessageBox(window, { type: 'info', message: '生成、导出、部署或创作助手正在运行，请等待完成后再关闭应用。' });
+        window.webContents.send('generation:event', { type: 'error', message: '任务正在运行，请等待完成后再关闭应用。' });
       }
     });
     const last = path.join(app.getPath('userData'), 'last-workspace.json');
@@ -370,7 +416,9 @@ if (!app.requestSingleInstanceLock()) {
         workspace = workspaceApi.workspaceAt(JSON.parse(fs.readFileSync(last, 'utf8')).root, modelRoot);
         workspaceApi.reconcileJobs(workspace);
       } catch (error) {
-        dialog.showErrorBox('无法打开上次的工作区', error.message);
+        window.webContents.once('did-finish-load', () => {
+          window.webContents.send('generation:event', { type: 'error', message: `无法打开上次的工作区：${error.message}` });
+        });
       }
     }
     window.loadFile(path.join(__dirname, 'index.html'));
@@ -379,4 +427,16 @@ if (!app.requestSingleInstanceLock()) {
     app.quit();
   });
   app.on('window-all-closed', () => app.quit());
+  let stoppingCopilot = false;
+  app.on('before-quit', event => {
+    if (generator?.active || deploymentTask?.state.running || assistantActive || exportActive) {
+      event.preventDefault();
+      if (window && !window.isDestroyed()) window.webContents.send('generation:event', { type: 'error', message: '任务正在运行，请等待完成后再关闭应用。' });
+      return;
+    }
+    if (!copilot?.starting || stoppingCopilot) return;
+    event.preventDefault();
+    stoppingCopilot = true;
+    copilot.stop().catch(error => console.error('Copilot 退出清理失败：', error.message)).finally(() => app.quit());
+  });
 }

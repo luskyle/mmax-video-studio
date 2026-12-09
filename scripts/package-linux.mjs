@@ -24,8 +24,16 @@ const app = path.join(destination, 'resources/app');
 fs.mkdirSync(app, { recursive: true });
 fs.cpSync(path.join(root, 'src'), path.join(app, 'src'), { recursive: true });
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({
-  name: manifest.name, version: manifest.version, description: manifest.description, main: manifest.main, private: true
+  name: manifest.name, version: manifest.version, description: manifest.description, main: manifest.main,
+  private: true, dependencies: manifest.dependencies
 }, null, 2) + '\n');
+const modules = path.join(root, 'node_modules');
+const production = execFileSync('npm', ['ls', '--omit=dev', '--all', '--parseable'], { cwd: root, encoding: 'utf8' }).trim().split('\n').slice(1);
+for (const dependency of production) {
+  const relative = path.relative(modules, dependency);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`Dependency outside node_modules: ${dependency}`);
+  fs.cpSync(dependency, path.join(app, 'node_modules', relative), { recursive: true, dereference: true });
+}
 fs.copyFileSync(path.join(root, 'README.md'), path.join(destination, 'README.md'));
 fs.cpSync(path.join(root, 'docs'), path.join(destination, 'docs'), { recursive: true });
 fs.chmodSync(path.join(destination, 'mmax-video-studio'), 0o755);

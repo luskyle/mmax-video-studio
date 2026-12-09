@@ -3,12 +3,15 @@
 import { SceneCanvas, initialPosition } from './canvas.mjs';
 import { validateConnections } from './graph.mjs';
 import { WorkspaceTree } from './workspace-tree.mjs';
+import { createNotice, noticeText } from './notices.mjs';
 
 const $ = id => document.getElementById(id);
+const message = createNotice($('notice'));
 const settingInputs = ['preset', 'width', 'height', 'seed', 'duration', 'format', 'audio'];
 const presets = { video: ['640x384', '960x544', '1088x608'], image: ['1024x1024', '1344x768', '768x1344', '512x512'] };
 const draftId = 'draft';
 const drafts = new Map();
+drafts.set(draftId, { prompt: '', settings: newDraftSettings(null) });
 const timelineEntries = new Map();
 const sceneCanvas = new SceneCanvas($('timeline-view'));
 const editor = $('node-editor');
@@ -22,10 +25,8 @@ let refreshPending = false;
 let nodeExpanded = false;
 let optimizedPrompt = '';
 let nodeAssistantBusy = false;
-let polishTimer = null;
 let composingPrompt = false;
 let contextPoint = null;
-let noticeTimer = null;
 let editingScale = null;
 let canvasPositions = null;
 let canvasSaveTimer = null;
@@ -46,15 +47,6 @@ $('timeline-view').addEventListener('canvas:disconnect', event => {
   changeConnections(sceneCanvas.connections.filter(edge => (port === 'output' ? edge.from : edge.to) !== id));
 });
 $('timeline-view').addEventListener('canvas:blank', () => { finishNodeEdit(); render(current); });
-
-function message(text, isError = false, transient = false) {
-  clearTimeout(noticeTimer);
-  $('notice').textContent = text;
-  $('notice').classList.toggle('error', isError);
-  $('notice').classList.toggle('canvas-hint', transient);
-  $('notice').classList.toggle('hidden', !text);
-  if (text && transient) noticeTimer = setTimeout(() => message(''), 2600);
-}
 
 function selectedNodeId() {
   return selectedId || activeDraftId;
@@ -99,7 +91,7 @@ function updatePreset() {
 }
 
 function saveDraft() {
-  if (selectedId === null) drafts.set(activeDraftId, { prompt: $('prompt').value, settings: settings() });
+  if (selectedId === null && drafts.has(activeDraftId)) drafts.set(activeDraftId, { prompt: $('prompt').value, settings: settings() });
 }
 
 function canvasSnapshot() {
@@ -138,20 +130,6 @@ function changeConnections(connections) {
   } catch (error) { message(error.message, false, true); }
 }
 
-function resetPolishHint() {
-  clearTimeout(polishTimer);
-  $('node-polish').classList.add('hidden');
-}
-
-function schedulePolishHint() {
-  resetPolishHint();
-  if (composingPrompt || $('prompt').readOnly || !$('prompt').value.trim()) return;
-  const page = loadedPage;
-  polishTimer = setTimeout(() => {
-    if (loadedPage === page && !$('prompt').readOnly && $('prompt').value.trim()) $('node-polish').classList.remove('hidden');
-  }, 3000);
-}
-
 function positionNodeEditor() {
   if (!nodeExpanded) return;
   const card = timelineEntries.get(selectedNodeId())?.card;
@@ -179,7 +157,6 @@ function finishNodeEdit() {
   }
   editingScale = null;
   nodeExpanded = false;
-  resetPolishHint();
   queueCanvasSave();
 }
 
@@ -209,12 +186,12 @@ function setBusy(value) {
   $('prompt').readOnly = readonly;
   for (const id of settingInputs) $(id).disabled = readonly;
   $('node-model').disabled = readonly;
-  $('node-polish').disabled = readonly || !$('prompt').value.trim();
-  if (readonly || !$('prompt').value.trim()) resetPolishHint();
+  $('node-polish').disabled = readonly || composingPrompt || !$('prompt').value.trim();
   $('node-assistant-apply').disabled = readonly;
   $('node-workspace-hint').classList.toggle('hidden', Boolean(current.workspace));
   for (const button of document.querySelectorAll('.node-cancel')) button.disabled = busy || !current.generation?.id;
   for (const button of document.querySelectorAll('.node-port')) button.disabled = busy;
+  for (const button of document.querySelectorAll('.node-delete')) button.disabled = locked || !current.workspace;
 }
 
 function statusText(job) {
@@ -235,6 +212,15 @@ function removeTimelineEntry(id) {
   entry.node.remove();
 }
 
+function playPreview(entry) {
+  if (!entry.mediaKey || !entry.video.getAttribute('src') || entry.video.classList.contains('hidden')) return;
+  entry.video.play().catch(error => {
+    if (error.name !== 'AbortError' && timelineEntries.get(entry.node.dataset.jobId) === entry) {
+      message(`视频预览播放失败：${error.message}`, true);
+    }
+  });
+}
+
 function renderTimeline() {
   const root = current.workspace?.root;
   const jobs = [...current.jobs].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
@@ -252,8 +238,24 @@ function renderTimeline() {
         mediaKey: null, mediaError: null };
       timelineEntries.set(job.id, entry);
       entry.card.addEventListener('click', event => {
-        if (!event.target.closest('video, .canvas-drag, .node-cancel, .node-info, .node-port')) selectScene(job.id);
+        if (!event.target.closest('video, .canvas-drag, .node-cancel, .node-info, .node-port, .node-delete')) selectScene(job.id);
       });
+      entry.node.querySelector('.node-delete').addEventListener('click', () => action(async () => {
+        await saveCanvasNow();
+        const result = await window.mmax.deleteNode(job.id);
+        if (result.removed) {
+          if (selectedNodeId() === job.id) finishNodeEdit();
+          drafts.delete(job.id);
+          sceneCanvas.setConnections(result.state.canvas?.connections || []);
+          if (selectedNodeId() === job.id) {
+            selectedId = null;
+            activeDraftId = drafts.keys().next().value || draftId;
+            loadedPage = null;
+          }
+          clearTimeout(canvasSaveTimer);
+        }
+        return result.state;
+      }));
       entry.node.querySelector('.node-cancel').addEventListener('click', () => cancelGeneration());
       if (job.status !== 'draft') entry.card.addEventListener('contextmenu', event => {
         event.preventDefault();
@@ -265,10 +267,16 @@ function renderTimeline() {
       entry.video.addEventListener('play', () => {
         for (const other of timelineEntries.values()) if (other !== entry) other.video.pause();
       });
+      entry.card.addEventListener('pointerenter', event => {
+        if (event.pointerType === 'mouse') playPreview(entry);
+      });
+      entry.card.addEventListener('pointerleave', event => {
+        if (event.pointerType === 'mouse') entry.video.pause();
+      });
       const mediaFailed = text => {
         if (timelineEntries.get(job.id) !== entry || current.workspace?.root !== root) return;
-        entry.mediaError = text;
-        entry.placeholder.textContent = text;
+        entry.mediaError = noticeText(text);
+        entry.placeholder.textContent = entry.mediaError;
         entry.placeholder.classList.remove('hidden');
         entry.video.classList.add('hidden');
         entry.image.classList.add('hidden');
@@ -308,6 +316,7 @@ function renderTimeline() {
           if (timelineEntries.get(job.id) === entry && entry.mediaKey === key && current.workspace?.root === root &&
               current.jobs.some(item => item.id === job.id && item.status === 'completed')) {
             (job.kind === 'image' ? entry.image : entry.video).src = url;
+            if (job.kind !== 'image' && entry.card.matches(':hover')) playPreview(entry);
           }
         }).catch(error => { if (entry.mediaKey === key) entry.mediaFailed(error.message); });
       }
@@ -392,11 +401,11 @@ function render(state) {
   if (rootChanged) {
     clearTimeout(canvasSaveTimer);
     closeCanvasMenu();
-    resetPolishHint();
     for (const id of timelineEntries.keys()) removeTimelineEntry(id);
     sceneCanvas.reset();
     drafts.clear();
     for (const node of state.canvas?.nodes || []) if (node.settings) drafts.set(node.id, { prompt: node.prompt, settings: node.settings });
+    if (!state.canvasSaved && !drafts.has(draftId)) drafts.set(draftId, { prompt: '', settings: newDraftSettings(state.workspace) });
     canvasPositions = state.canvas?.nodes || null;
     sceneCanvas.setConnections(state.canvas?.connections || []);
     editingScale = null;
@@ -408,12 +417,11 @@ function render(state) {
     progressUnits = 0;
   }
   if (selectedId !== null && !state.jobs.some(job => job.id === selectedId)) selectedId = null;
-  if (!drafts.has(draftId)) drafts.set(draftId, { prompt: '', settings: newDraftSettings(state.workspace) });
+  if (selectedId === null && !drafts.has(activeDraftId)) activeDraftId = drafts.keys().next().value || draftId;
   const job = state.jobs.find(item => item.id === selectedId);
   const page = `${state.workspace?.root || ''}/${selectedNodeId()}`;
   if (loadedPage !== page) {
-    resetPolishHint();
-    const values = job ? { prompt: job.prompt, settings: job } : drafts.get(activeDraftId);
+    const values = job ? { prompt: job.prompt, settings: job } : drafts.get(activeDraftId) || { prompt: '', settings: newDraftSettings(state.workspace) };
     $('prompt').value = values.prompt;
     setSettings(values.settings);
     $('prompt-count').textContent = `${[...$('prompt').value].length} / 7000`;
@@ -448,11 +456,10 @@ $('prompt').addEventListener('input', () => {
   $('prompt-count').textContent = `${[...$('prompt').value].length} / 7000`;
   setBusy(busy);
   renderTimeline();
-  schedulePolishHint();
   queueCanvasSave();
 });
-$('prompt').addEventListener('compositionstart', () => { composingPrompt = true; resetPolishHint(); });
-$('prompt').addEventListener('compositionend', () => { composingPrompt = false; schedulePolishHint(); });
+$('prompt').addEventListener('compositionstart', () => { composingPrompt = true; setBusy(busy); });
+$('prompt').addEventListener('compositionend', () => { composingPrompt = false; setBusy(busy); });
 editor.addEventListener('change', () => { renderTimeline(); queueCanvasSave(); });
 $('preset').addEventListener('change', event => {
   if (event.target.value === 'custom') return;
@@ -574,10 +581,15 @@ $('node-polish').addEventListener('click', () => action(async () => {
   $('node-assistant-apply').classList.add('hidden');
   $('node-assistant-prompt').textContent = '';
   $('node-assistant-thinking').classList.add('hidden');
-  $('node-assistant-status').textContent = '正在连接本地创作助手…';
+  $('node-assistant-status').textContent = '正在连接创作助手…';
   try {
-    const reply = await window.mmax.chat({ text: '请优化当前提示词，补充主体、场景、光线与镜头细节，保留原意，在 prompt 中返回可直接生成的完整提示词。',
-      kind: mediaKind, prompt: $('prompt').value });
+    const reply = await window.mmax.chat({
+      text: mediaKind === 'video'
+        ? '请将当前提示词扩写为可直接生成单个视频的完整分镜脚本，丰富画面和镜头细节，保留原意。'
+        : '请将当前提示词扩写为可直接生成单张图片的完整静态画面描述，丰富视觉细节，保留原意。',
+      kind: mediaKind, prompt: $('prompt').value,
+      ...(mediaKind === 'video' ? { duration: Number($('duration').value), audio: $('audio').value === 'on' } : {})
+    });
     optimizedPrompt = reply.prompt || '';
     $('node-assistant-status').textContent = reply.message;
     $('node-assistant-prompt').textContent = optimizedPrompt;
@@ -585,7 +597,7 @@ $('node-polish').addEventListener('click', () => action(async () => {
     $('node-assistant-thinking').open = false;
     return await window.mmax.state();
   } catch (error) {
-    $('node-assistant-status').textContent = `优化失败：${error.message}`;
+    $('node-assistant-status').textContent = `优化失败：${noticeText(error.message)}`;
     $('node-assistant-thinking').open = false;
     throw error;
   } finally { nodeAssistantBusy = false; }
@@ -609,6 +621,7 @@ $('generate').addEventListener('click', () => action(async () => {
   }));
   selectedId = state.startedId;
   drafts.delete(activeDraftId);
+  if (!drafts.has(draftId)) drafts.set(draftId, { prompt: '', settings: newDraftSettings(state.workspace) });
   activeDraftId = draftId;
   render(state);
   if (position) {
@@ -650,7 +663,7 @@ window.mmax.onAssistantEvent(event => {
     assistant.pending.error = event.error;
   }
   if (nodeAssistantBusy && assistant.pending) {
-    $('node-assistant-status').textContent = { connecting: '正在连接本地创作助手…', thinking: '正在思考并优化提示词…',
+    $('node-assistant-status').textContent = { connecting: '正在连接创作助手…', thinking: '正在思考并优化提示词…',
       answering: '正在整理优化结果…', failed: assistant.pending.error }[assistant.pending.phase];
     const details = $('node-assistant-thinking');
     details.classList.toggle('hidden', !assistant.pending.thinking);

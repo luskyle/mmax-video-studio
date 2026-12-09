@@ -19,22 +19,61 @@
   </header>
   <main class="settings-page">
     <div class="settings-heading">
-      <div class="section-label">MINIMAX-DEPLOY · CUDA ONLY</div>
-      <h1>本地部署与生成设置</h1>
-      <p class="muted">配置、检查和维护本机推理环境。所有任务在本机运行，无需云 API Key。</p>
+      <div class="section-label">STUDIO SETTINGS</div>
+      <h1>设置</h1>
+      <p class="muted">分类管理创作助手、本地视频生成、路径与维护。视频／图片仍由本机 MiniMax 生成。</p>
     </div>
     <div id="notice" class="notice hidden" role="status"></div>
+    <nav id="settings-tabs" class="settings-tabs" role="tablist" aria-label="设置分类">
+      <button id="settings-tab-assistant" role="tab" aria-selected="true" aria-controls="settings-group-assistant" tabindex="0">创作助手</button>
+      <button id="settings-tab-generation" role="tab" aria-selected="false" aria-controls="settings-group-generation" tabindex="-1">视频与图片</button>
+      <button id="settings-tab-runtime" role="tab" aria-selected="false" aria-controls="settings-group-runtime" tabindex="-1">路径与环境</button>
+      <button id="settings-tab-maintenance" role="tab" aria-selected="false" aria-controls="settings-group-maintenance" tabindex="-1">维护与下载</button>
+      <button id="settings-tab-about" role="tab" aria-selected="false" aria-controls="settings-group-about" tabindex="-1">接入说明</button>
+    </nav>
+    <div id="settings-save-bar" class="settings-save-bar hidden">
+      <button id="save" class="primary">保存生成配置</button>
+      <button id="discard" class="secondary">撤销修改</button>
+      <span id="save-state" class="muted" role="status"></span>
+    </div>
+    <div id="settings-group-assistant" role="tabpanel" aria-labelledby="settings-tab-assistant">
     <section class="card settings-panel">
-      <h2>本地创作助手</h2>
-      <p class="muted">推荐 Qwen3 8B：中文创作、多轮修改和分镜规划；约 5 GB 权重。使用 Ollama 在 CPU 推理，避免占用视频生成显存，每次回复后卸载模型。不使用云端 API。</p>
+      <h2>创作助手 LLM</h2>
+      <p class="muted">用于提示词润色，不代替 MiniMax 视频模型。可选择本地 Ollama、GitHub Copilot，或使用自己的 API Key 调用在线服务。</p>
       <div class="deployment-grid">
-        <div><label for="assistant-endpoint">Ollama 本机地址</label><input id="assistant-endpoint" value="http://127.0.0.1:11434"></div>
-        <div><label for="assistant-model">本地聊天模型</label><input id="assistant-model" value="qwen3:8b"></div>
+        <div><label for="assistant-provider">接入服务</label><select id="assistant-provider"><option value="ollama">本地 Ollama / Qwen</option><option value="copilot">GitHub Copilot（官方 SDK）</option><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="qwen">通义千问（阿里云百炼）</option><option value="custom">其他 OpenAI 兼容服务</option></select></div>
       </div>
-      <p class="hint">在部署根目录运行 bash assistant.sh serve，再在另一个终端运行 bash assistant.sh pull qwen3:8b。项目运行时在 build-deps/ollama/，聊天权重在 models/assistant/。H3 的 Qwen3-VL 文本编码器不是聊天模型，不能替代。仅允许回环 HTTP 地址；不自动下载模型或启动服务。</p>
-      <div class="deployment-actions"><button id="assistant-save" class="primary">保存助手配置</button><button id="assistant-check" class="secondary">检查本地模型</button></div>
+      <div class="deployment-grid">
+        <div id="assistant-endpoint-field"><label id="assistant-endpoint-label" for="assistant-endpoint">Ollama 本机地址</label><input id="assistant-endpoint" value="http://127.0.0.1:11434" spellcheck="false"></div>
+        <div><label for="assistant-model">模型 ID</label><input id="assistant-model" value="qwen3:8b" spellcheck="false"><datalist id="copilot-models"></datalist></div>
+      </div>
+      <p id="assistant-local-help" class="hint">推荐本地 qwen3:8b。先运行 bash assistant.sh serve 和 bash assistant.sh pull qwen3:8b。只使用 CPU，回复后卸载模型；仅允许本机 HTTP 地址，不自动安装或下载。H3 自带的文本编码器不是聊天模型。</p>
+      <div id="assistant-copilot-fields" class="hidden">
+        <p class="hint">使用官方 SDK 自带运行时，无需另装 Copilot CLI 或复制 Token。SDK 可复用本机 Copilot／GitHub CLI 的登录，也可在此获取设备码并在浏览器授权。账号需有相应 Copilot 权益及可用额度。</p>
+        <div class="deployment-actions"><button id="copilot-status" class="secondary">检查登录状态</button><button id="copilot-login" class="secondary">获取 GitHub 授权码</button><button id="copilot-refresh" class="secondary">读取模型列表</button></div>
+        <p id="copilot-account" class="hint" role="status">尚未检查 GitHub 登录状态。</p>
+        <div id="copilot-device" class="settings-note hidden">
+          <p>在 GitHub 授权页面输入：<strong id="copilot-code"></strong></p>
+          <p id="copilot-expiry" class="hint"></p>
+          <div class="deployment-actions"><button id="copilot-open" class="secondary">打开 GitHub 授权页面</button><button id="copilot-finish" class="primary">我已授权，完成登录</button><button id="copilot-cancel" class="secondary">取消登录</button></div>
+        </div>
+        <label class="license-confirm"><input id="copilot-consent" type="checkbox">我同意将提示词、创作描述及本工作区最近助手上下文发送至 GitHub Copilot，并遵循账号／组织策略及用量计费。</label>
+        <p class="hint">模型 auto 由 Copilot 自动选择，也可读取有权访问的模型列表后选择。不上传视频、图片或工作区文件；所有工具及命令执行均禁用。登录凭据由官方运行时管理，不回传页面；需要明文存储时拒绝登录。</p>
+      </div>
+      <div id="assistant-online-fields" class="hidden">
+        <div class="deployment-grid"><div><label for="assistant-key">API Key</label><input id="assistant-key" type="password" autocomplete="off" spellcheck="false" placeholder="输入 API Key（不会回显已保存的 Key）"></div></div>
+        <p id="assistant-key-status" class="hint" role="status"></p>
+        <label class="license-confirm"><input id="assistant-remember-key" type="checkbox">使用系统钥匙环加密记住 API Key</label>
+        <label class="license-confirm"><input id="assistant-clear-key" type="checkbox">清除当前已保存的 Key（保存后生效）</label>
+        <p id="assistant-key-storage" class="hint"></p>
+        <label class="license-confirm"><input id="assistant-online-consent" type="checkbox">我同意将当前提示词、创作描述及本工作区最近助手上下文发送至所配置的在线服务，并自行承担服务费用。</label>
+        <p class="hint">填写 HTTPS API 基础地址，如 https://api.openai.com/v1，不要填写完整的 /chat/completions 路径。需支持 Chat Completions、SSE 流式回复与 JSON 输出。Key 仅供主进程请求使用，不写入工作区、不回传到页面。</p>
+      </div>
+      <div class="deployment-actions"><button id="assistant-save" class="primary">保存助手配置</button><button id="assistant-check" class="secondary">检查连接与模型</button></div>
       <p id="assistant-status" class="model-status" role="status"></p>
     </section>
+    </div>
+    <div id="settings-group-generation" role="tabpanel" aria-labelledby="settings-tab-generation" class="hidden">
     <section class="card settings-panel">
       <h2>安装目录</h2>
       <p class="muted">选择包含 generate.sh 和 deploy.py 的 minimax-deploy 根目录。模型尚未下载也可以配置。</p>
@@ -62,6 +101,8 @@
       <p id="profile-help" class="hint"></p>
       <div id="capabilities" class="settings-note">正在读取部署能力…</div>
     </section>
+    </div>
+    <div id="settings-group-runtime" role="tabpanel" aria-labelledby="settings-tab-runtime" class="hidden">
     <section class="card settings-panel">
       <h2>路径与运行环境</h2>
       <p class="muted">留空继承启动环境、config.local.json 或部署默认值；相对路径以部署根目录为基准。下方显示的是已保存配置的实际路径。</p>
@@ -72,12 +113,11 @@
       </details>
       <div class="settings-note">这些覆盖值仅保存在桌面应用，不修改 config.local.json 或系统环境。保存后用于后续生成、检查、构建和下载；CLI／API／MCP 不受影响。自定义扩散模型必须匹配所选预设。共享同一 GPU 的部署应使用相同运行锁目录。</div>
       <div class="deployment-actions">
-        <button id="save" class="primary">保存应用配置</button>
-        <button id="discard" class="secondary">撤销未保存修改</button>
         <button id="clear-overrides" class="secondary">清空路径与环境覆盖</button>
-        <span id="save-state" class="muted" role="status"></span>
       </div>
     </section>
+    </div>
+    <div id="settings-group-maintenance" role="tabpanel" aria-labelledby="settings-tab-maintenance" class="hidden">
     <section class="card settings-panel">
       <h2>诊断、构建与模型下载</h2>
       <p class="muted">使用已保存的配置。诊断检查 CUDA 设备、显存、系统内存、磁盘和模型大小；完整校验还会读取所有模型并验证 SHA256。</p>
@@ -101,13 +141,23 @@
       <p id="operation-status" class="model-status" role="status">尚未执行部署操作。</p>
       <pre id="operation-log" class="deployment-log" tabindex="0" aria-label="部署操作日志"></pre>
     </section>
+    </div>
+    <div id="settings-group-about" role="tabpanel" aria-labelledby="settings-tab-about" class="hidden">
+    <section class="card settings-panel">
+      <h2>GitHub Copilot 官方 SDK</h2>
+      <p class="muted">已集成官方 @microsoft/copilot-sdk 及对应平台运行时。在「创作助手」中选择 GitHub Copilot，登录、读取模型、确认数据发送并保存，即可使用节点 AI 润色。</p>
+      <p class="hint">不是 OpenAI 兼容 API，无需 API Key。使用官方 GitHub 设备授权或 SDK 支持的本机登录，不提取 VS Code Token。凭据由运行时安全保存；应用拒绝明文凭据存储。</p>
+      <p class="hint">个人账号需要相应 Copilot 权益与可用额度，具体模型及计费由 GitHub／组织策略决定。BYOK 与 GitHub Models 是不同服务。会话为 empty 模式，禁用所有工具、自定义指令发现、Git 操作及跨会话检索，临时会话结束后删除。</p>
+      <p class="hint">官方入门：https://docs.github.com/en/copilot/get-started/sdk-quickstart<br>官方认证说明：https://github.com/microsoft/copilot-sdk/blob/main/docs/auth/authenticate.md</p>
+    </section>
     <section class="card settings-panel">
       <h2>连接方式与能力边界</h2>
       <p class="muted">桌面应用直接使用本地 CLI，不需要 HTTP 服务。部署项目另外提供 HTTP API 和 MCP；其监听地址、鉴权和启动由各自客户端管理，本页不会自动开放网络端口。</p>
       <p class="hint">首帧、尾帧输入目前通过部署 CLI／HTTP API 使用，创作页暂未提供图片选择。无声选项只在导出时移除音轨。工作区必须位于部署目录之外；旧工作区、视频和历史参数不会因切换预设而改写。</p>
     </section>
+    </div>
   </main>
   <script src="scrollbars.js"></script>
-  <script src="settings.js"></script>
+  <script type="module" src="settings.js"></script>
 </body>
 </html>

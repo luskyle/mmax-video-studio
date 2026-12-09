@@ -26,9 +26,9 @@ async function fixture(t, respond) {
 }
 
 const reply = {
-  message: '雨后森林，温暖的光线。',
-  prompt: 'A fox walks through a forest after rain. Gentle wind and footsteps.',
-  shots: [{ title: '探索', description: '低机位跟随狐狸穿过森林。', prompt: 'Low tracking shot of a fox walking through a forest.' }]
+  message: '已细化雨后森林的镜头。',
+  prompt: '0–5秒：雨后森林中，狐狸沿湿润小径前行，镜头低机位跟随。\n5–10秒：狐狸停下回望，暖阳穿过树梢，镜头缓缓推近。',
+  shots: []
 };
 
 test('assistant rejects remote endpoints, cloud models and invalid creative input before sending', async t => {
@@ -41,8 +41,9 @@ test('assistant rejects remote endpoints, cloud models and invalid creative inpu
   }
   const { options, requests } = await fixture(t);
   for (const input of [{ text: '', kind: 'video' }, { text: 'x'.repeat(4001), kind: 'video' },
-    { text: '画一只狐狸', kind: 'audio' }, { text: '改写', kind: 'video', prompt: 'x'.repeat(7001) }]) {
-    await assert.rejects(chat(options, [], input), /字符|提示词/);
+    { text: '画一只狐狸', kind: 'audio' }, { text: '改写', kind: 'video', prompt: 'x'.repeat(7001) },
+    { text: '改写', kind: 'video', duration: 7 }, { text: '改写', kind: 'video', audio: 'off' }]) {
+    await assert.rejects(chat(options, [], input), /字符|提示词|时长|声音/);
   }
   assert.equal(requests.length, 0);
 });
@@ -50,7 +51,7 @@ test('assistant rejects remote endpoints, cloud models and invalid creative inpu
 test('local assistant preserves multi-turn context, separates image/video and requests CPU-only structured output', async t => {
   const { options, requests } = await fixture(t);
   const history = [{ role: 'user', text: '森林里的狐狸' }, { role: 'assistant', reply }];
-  assert.deepEqual(await chat(options, history, { text: '改成黄昏', kind: 'video', prompt: 'Original scene' }), reply);
+  assert.deepEqual(await chat(options, history, { text: '改成黄昏', kind: 'video', prompt: 'Original scene', duration: 10, audio: false }), reply);
   const request = requests.find(item => item.route === '/api/chat').body;
   assert.equal(request.model, 'qwen3:8b');
   assert.equal(request.options.num_gpu, 0);
@@ -58,13 +59,23 @@ test('local assistant preserves multi-turn context, separates image/video and re
   assert.equal(request.stream, true);
   assert.equal(request.think, undefined);
   assert.deepEqual(request.format.required, ['message', 'prompt', 'shots']);
-  assert.match(request.messages[0].content, /视频.*5–14/);
+  assert.match(request.messages[0].content, /10 秒.*视频节点/);
+  assert.match(request.messages[0].content, /完整分镜脚本/);
+  assert.match(request.messages[0].content, /不要添加对白、音效或音乐/);
+  assert.match(request.messages[0].content, /不要提供双语版本或翻译/);
+  assert.match(request.messages[0].content, /prompt 必须包含完整结果/);
   assert.match(request.messages[0].content, /Original scene/);
   assert.equal(request.messages[1].content, history[0].text);
   assert.equal(request.messages[2].content, JSON.stringify(reply));
   assert.equal(request.messages.at(-1).content, '改成黄昏');
   await chat(options, [], { text: '改成静态插画', kind: 'image' });
-  assert.match(requests.at(-1).body.messages[0].content, /单张图片，无动作过程和音频/);
+  const imageSystem = requests.at(-1).body.messages[0].content;
+  assert.match(imageSystem, /单张图片，无动作过程和音频/);
+  assert.match(imageSystem, /不要编写时间轴或视频分镜/);
+  assert.match(imageSystem, /不要提供双语版本或翻译/);
+  assert.doesNotMatch(imageSystem, /完整分镜脚本/);
+  await chat(options, [], { text: '增加环境声', kind: 'video', duration: 5, audio: true });
+  assert.match(requests.at(-1).body.messages[0].content, /5 秒.*视频节点[\s\S]*当前选择有声/);
 });
 
 test('split UTF-8 responses retain Chinese text', async t => {

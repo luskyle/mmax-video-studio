@@ -1,4 +1,5 @@
 :root{color-scheme:dark;font-family:Inter,"Noto Sans SC",system-ui,sans-serif;background:#0c111b;color:#e8edf7;font-size:14px}
+.settings-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:20px;padding:6px;border:1px solid #354256;border-radius:10px;background:#111925}.settings-tabs button{border:0;border-radius:6px;padding:10px 14px;background:transparent;color:#9daac0;font-size:12px}.settings-tabs button:hover{background:#263044;color:#eee}.settings-tabs button[aria-selected="true"]{background:#30394a;color:#fff}.settings-save-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px}.settings-save-bar .muted{font-size:12px}.settings-panel .hint{overflow-wrap:anywhere}
 .workspace-browser{max-width:min(360px,40vw);height:34px;font-size:12px}.workspace-browser span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #workspace-dialog{width:620px;max-width:calc(100vw - 32px);max-height:calc(100vh - 48px);padding:20px;background:#232323;border-color:#444;color:#ddd}
 .directory-heading,.directory-toolbar,.directory-footer,.directory-create-row{display:flex;align-items:center;gap:8px}.directory-heading{justify-content:space-between;margin-bottom:12px}.directory-heading h2{font-size:15px}.directory-toolbar{padding-bottom:12px;border-bottom:1px solid #3b3b3b}.directory-toolbar .small{white-space:nowrap}.directory-toolbar #directory-root-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
@@ -35,8 +36,9 @@ main:not(.settings-page){padding:20px 24px}aside.card{display:flex;flex-directio
 .studio-layout.canvas-mode>.content{padding:0;position:relative;gap:0}
 .studio-layout.canvas-mode .timeline-view{position:relative;border:0;border-radius:0;min-height:0}
 .studio-layout.canvas-mode .generation-progress{display:none}
-.studio-layout.canvas-mode #notice{position:absolute;z-index:8;top:20px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(420px,calc(100% - 32px));max-height:min(160px,35vh);overflow:auto;overflow-wrap:anywhere;font-size:12px;line-height:1.6;box-shadow:0 4px 14px #0003}
-.studio-layout.canvas-mode #notice.canvas-hint{top:auto;bottom:72px;max-width:min(360px,calc(100% - 32px));padding:9px 13px;background:#303030ed;border-color:#494949;color:#d4d4d4;pointer-events:none}
+#notice.notice{position:fixed;z-index:60;top:auto;bottom:24px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(360px,calc(100vw - 32px));max-height:56px;margin:0;padding:9px 13px;border:1px solid #494949;border-radius:8px;background:#303030ed;color:#d4d4d4;overflow:hidden;overflow-wrap:anywhere;font-size:12px;line-height:18px;box-shadow:0 4px 14px #0003;pointer-events:none;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+#notice.notice.error{color:#edc8cb;border-color:#665052;background:#332d2eed}
+.studio-layout.canvas-mode #notice{bottom:72px}
 .studio-layout.canvas-mode .timeline-heading{position:absolute;z-index:3;top:16px;left:20px;gap:16px;border:0;padding:10px 14px;border-radius:10px;background:#202020e8;pointer-events:none}
 .studio-layout.canvas-mode .timeline-heading h2{font-size:13px;font-weight:500}
 .studio-layout.canvas-mode .timeline-heading p{display:none}
@@ -77,11 +79,12 @@ main:not(.settings-page){padding:20px 24px}aside.card{display:flex;flex-directio
 .studio-layout.canvas-mode .bottom-actions{margin-top:14px;gap:8px}
 .studio-layout.canvas-mode .bottom-actions button{font-size:11px;padding:9px 12px}
 .node-prompt-wrap{position:relative}
-.node-prompt-wrap textarea{display:block}
+.node-prompt-wrap textarea{display:block;padding-right:52px;padding-bottom:48px}
 .node-polish{position:absolute;right:12px;bottom:10px;width:30px;height:30px;display:grid;place-items:center;border:1px solid #8e75bc;border-radius:8px;background:#3a2f4d;color:#e3c9ff;box-shadow:0 0 16px #b58aff33}
-.node-polish:hover{background:#514064}
+.node-polish:hover:not(:disabled){background:#514064}
 .node-info{display:grid;place-items:center;flex:none;width:36px;border:0;background:transparent;color:#aaa}
 .node-info:hover,.node-info:focus-visible{color:#d8bfff}
+.node-delete{display:grid;place-items:center;flex:none;width:30px;margin-right:6px;border:0;background:transparent;color:#999}.node-delete:hover:not(:disabled),.node-delete:focus-visible{color:#ffb1b8;background:#ffffff08}
 .node-info-tooltip{display:none;position:absolute;z-index:6;top:88px;right:44px;width:280px;padding:14px;border:1px solid #60536f;border-radius:10px;background:#292330;color:#d9cfe5;font-size:12px;box-shadow:0 8px 26px #0006;pointer-events:auto}
 .node-info-tooltip p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:180px;overflow:auto;margin-top:8px;color:#b9b0c3}
 .timeline-node:has(.node-info:hover)>.node-info-tooltip,.timeline-node:has(.node-info:focus-visible)>.node-info-tooltip,.node-info-tooltip:hover{display:block}

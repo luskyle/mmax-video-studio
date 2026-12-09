@@ -29,7 +29,7 @@
         <label for="prompt">提示词</label>
         <div class="node-prompt-wrap">
           <textarea id="prompt" maxlength="14000" placeholder="描述你想要生成的画面、主体动作、光线与镜头…"></textarea>
-          <button id="node-polish" class="node-polish hidden" type="button" aria-label="AI 润色提示词" title="AI 润色：优化当前提示词">
+          <button id="node-polish" class="node-polish" type="button" aria-label="AI 润色提示词" title="AI 润色：优化当前提示词">
             <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5ZM20 2v5m-2.5-2.5h5"/></svg>
           </button>
         </div>
@@ -107,8 +107,9 @@
           <button class="canvas-drag" title="拖动节点；聚焦后可用方向键移动" aria-label="移动节点"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01"/></svg></button>
           <button class="timeline-open" title="编辑节点"><span class="timeline-index"></span><span class="timeline-card-title"></span></button>
           <button class="node-info" type="button" aria-label="节点信息"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg></button>
+          <button class="node-delete" type="button" aria-label="删除节点" title="删除节点、作品文件及相关连线"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button>
         </div>
-        <div class="timeline-media"><video controls preload="metadata" class="hidden"></video><img class="hidden" alt="生成的图片"><button type="button" class="timeline-placeholder" aria-label="编辑节点提示词与参数"></button></div>
+        <div class="timeline-media"><video controls muted loop preload="metadata" class="hidden" aria-label="视频预览：鼠标移入播放，移出暂停，默认静音"></video><img class="hidden" alt="生成的图片"><button type="button" class="timeline-placeholder" aria-label="编辑节点提示词与参数"></button></div>
         <div class="node-progress hidden">
           <div class="node-progress-heading"><strong role="status"></strong><span class="node-elapsed"></span></div>
           <div class="node-progress-track" role="progressbar" aria-label="节点生成阶段进度" aria-valuemin="0" aria-valuemax="100"><div class="node-progress-fill"></div></div>

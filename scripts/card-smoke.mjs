@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { _electron as electron } from 'playwright-core';
 
 const require = createRequire(import.meta.url);
@@ -12,10 +13,14 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mmax-card-smoke-'));
 let application;
 try {
   application = await electron.launch({
-    executablePath: require('electron'), args: [root, '--disable-gpu'],
+    executablePath: require('electron'), args: [root],
     env: { ...process.env, XDG_CONFIG_HOME: temporary }, timeout: 30000
   });
   const page = await application.firstWindow();
+  if (process.platform === 'linux') {
+    const gpu = await application.evaluate(({ app }) => app.getGPUFeatureStatus());
+    assert.match(gpu.gpu_compositing, /^disabled/, 'Linux must use the production software-rendering path');
+  }
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const draft = page.locator('.timeline-node[data-job-id="draft"]');
@@ -29,7 +34,8 @@ try {
   assert.equal(await page.locator('#node-editor-layer #node-editor').isVisible(), true);
   assert.equal(await page.locator('#generate').isDisabled(), true);
   assert.equal(await page.locator('#node-workspace-hint').isVisible(), true);
-  assert.equal(await page.locator('#node-polish').isVisible(), false);
+  assert.equal(await page.locator('#node-polish').isVisible(), true);
+  assert.equal(await page.locator('#node-polish').isDisabled(), true);
 
   // Keep this desktop interaction test independent of a GPU, deployment and Ollama.
   await application.evaluate(({ ipcMain, BrowserWindow }) => {
@@ -60,7 +66,7 @@ try {
           state.active = false;
           state.assistant.pending = null;
           if (fail) reject(new Error('测试助手连接失败'));
-          else resolve({ message: '已优化镜头和光线，请确认后应用。', prompt: 'A fox in soft forest light, slow tracking shot.', shots: [] });
+          else resolve({ message: '已优化镜头和光线，请确认后应用。', prompt: '0–5秒：狐狸走进森林，镜头低位跟随。\n5–10秒：阳光穿过树梢，镜头缓缓推近。', shots: [] });
         };
       });
     });
@@ -157,42 +163,35 @@ try {
   assert.match(await tooltip.textContent(), /狐狸走进雨后的森林/);
   assert.doesNotMatch(await tooltip.textContent(), /MiniMax H3 Image/);
   await page.locator('#prompt').click();
-  await page.evaluate(() => {
-    const prompt = document.getElementById('prompt');
-    const icon = document.getElementById('node-polish');
-    window.polishTimes = [];
-    prompt.addEventListener('input', () => { window.lastPromptInput = performance.now(); });
-    new MutationObserver(() => {
-      if (!icon.classList.contains('hidden')) window.polishTimes.push(performance.now() - window.lastPromptInput);
-    }).observe(icon, { attributes: true, attributeFilter: ['class'] });
-  });
   await page.locator('#prompt').dispatchEvent('compositionstart');
   await page.locator('#prompt').fill('中文输入法正在组词');
-  await page.waitForTimeout(3100);
-  assert.equal(await page.locator('#node-polish').isVisible(), false, 'IME composition must not offer polishing');
+  assert.equal(await page.locator('#node-polish').isVisible(), true, 'polishing remains visible during IME composition');
+  assert.equal(await page.locator('#node-polish').isDisabled(), true, 'unfinished IME composition must not be sent');
   await page.locator('#prompt').dispatchEvent('compositionend');
+  assert.equal(await page.locator('#node-polish').isEnabled(), true);
   await page.locator('#prompt').fill('');
-  assert.equal(await page.locator('#node-polish').isVisible(), false);
+  assert.equal(await page.locator('#node-polish').isVisible(), true);
+  assert.equal(await page.locator('#node-polish').isDisabled(), true);
   await page.locator('#prompt').fill('狐狸走进雨后的森林，柔和的光线');
-  await page.waitForTimeout(1600);
-  await page.locator('#prompt').press('End');
-  await page.locator('#prompt').press('Space');
-  await page.waitForTimeout(1600);
-  assert.equal(await page.locator('#node-polish').isVisible(), false, 'typing must restart the three-second delay');
-  await page.locator('#node-polish').waitFor({ state: 'visible' });
-  const delay = await page.evaluate(() => window.polishTimes[0]);
-  assert.ok(delay >= 2990 && delay < 5000, `AI hint delay was ${delay}ms`);
+  assert.equal(await page.locator('#node-polish').isEnabled(), true, 'polishing is available immediately after typing');
   await page.locator('#node-polish').click();
   await page.waitForFunction(() => document.getElementById('node-assistant-status').textContent.includes('正在思考'));
+  const polishRequest = await application.evaluate(() => globalThis.cardSmoke.requests.at(-1));
+  assert.equal(polishRequest.kind, 'video');
+  assert.equal(polishRequest.duration, 10);
+  assert.equal(polishRequest.audio, false);
+  assert.match(polishRequest.text, /完整分镜脚本/);
   assert.equal(await page.locator('#node-assistant-thinking').isVisible(), true);
   assert.equal(await page.locator('#generate').isDisabled(), true);
+  assert.equal(await page.locator('#node-polish').isVisible(), true);
+  assert.equal(await page.locator('#node-polish').isDisabled(), true);
   await application.evaluate(() => globalThis.cardSmoke.resolveAssistant());
   await page.locator('#node-assistant-apply').waitFor();
   await page.waitForFunction(() => !document.getElementById('node-assistant-apply').disabled);
   assert.match(await page.locator('#prompt').inputValue(), /狐狸/);
   assert.equal(await application.evaluate(() => globalThis.cardSmoke.starts.length), 0);
   await page.locator('#node-assistant-apply').click();
-  assert.match(await page.locator('#prompt').inputValue(), /^A fox/);
+  assert.match(await page.locator('#prompt').inputValue(), /^0–5秒：狐狸走进森林/);
   if (process.env.MMAX_CARD_SCREENSHOT) await page.screenshot({ path: process.env.MMAX_CARD_SCREENSHOT });
   await page.locator('#prompt').press('End');
   await page.locator('#prompt').press('Space');
@@ -202,7 +201,7 @@ try {
   await application.evaluate(() => globalThis.cardSmoke.resolveAssistant(true));
   await page.waitForFunction(() => document.getElementById('node-assistant-status').textContent.includes('优化失败'));
   assert.equal(await page.locator('#notice.error').isVisible(), true);
-  assert.match(await page.locator('#prompt').inputValue(), /^A fox/);
+  assert.match(await page.locator('#prompt').inputValue(), /^0–5秒：狐狸走进森林/);
   await page.waitForFunction(() => !document.getElementById('generate').disabled);
   for (const [width, height] of [[900, 760], [1260, 850]]) {
     await application.evaluate(({ BrowserWindow }, [width, height]) => {
@@ -218,11 +217,12 @@ try {
   await page.locator('#generate').click();
   const running = page.locator('.timeline-card[data-status="running"]');
   await running.waitFor();
+  assert.equal(await running.locator('.node-delete').isDisabled(), true);
   assert.equal(await running.locator('.node-progress').isVisible(), true);
   assert.equal(await running.evaluate(node => getComputedStyle(node).animationName), 'node-generating');
   const submitted = await application.evaluate(() => globalThis.cardSmoke.starts[0]);
   assert.deepEqual(submitted.settings, { kind: 'video', width: 960, height: 544, seed: -1, duration: 10, format: 'mp4', audio: false });
-  assert.match(submitted.prompt, /^A fox/);
+  assert.match(submitted.prompt, /^0–5秒：狐狸走进森林/);
   const progress = running.locator('[role="progressbar"]');
   assert.equal(await progress.getAttribute('aria-valuenow'), '30');
   await application.evaluate(({ BrowserWindow }) => {
@@ -295,6 +295,15 @@ try {
   await page.locator('#canvas-fit').click();
   await imageDraft.locator('.timeline-placeholder').click();
   assert.equal(await page.locator('#prompt').inputValue(), 'A watercolor fox');
+  await page.locator('#node-polish').click();
+  await page.waitForFunction(() => document.getElementById('node-assistant-status').textContent.includes('正在思考'));
+  const imagePolish = await application.evaluate(() => globalThis.cardSmoke.requests.at(-1));
+  assert.equal(imagePolish.kind, 'image');
+  assert.match(imagePolish.text, /静态画面描述/);
+  assert.equal('duration' in imagePolish, false);
+  assert.equal('audio' in imagePolish, false);
+  await application.evaluate(() => globalThis.cardSmoke.resolveAssistant());
+  await page.waitForFunction(() => !document.getElementById('generate').disabled);
   await page.locator('#generate').click();
   const imageRequest = await application.evaluate(() => globalThis.cardSmoke.starts[1]);
   assert.equal(imageRequest.settings.kind, 'image');
@@ -382,10 +391,83 @@ try {
   assert.deepEqual(await application.evaluate(() => globalThis.cardSmoke.state.canvas.connections), [{ from: 'job-3', to: addedVideoId }]);
   await page.locator('.timeline-card[data-status="running"] .node-cancel').click();
   assert.equal(await page.locator('.workspace-sidebar, #chat-panel, #toggle-view, #new-scene, .timeline-heading').count(), 0);
+
+  const clip = path.join(temporary, 'preview.webm');
+  const ffmpeg = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=64x64:r=10',
+    '-t', '1', '-c:v', 'libvpx', '-pix_fmt', 'yuv420p', '-an', '-y', clip], { encoding: 'utf8' });
+  assert.equal(ffmpeg.status, 0, ffmpeg.stderr || ffmpeg.error?.message);
+  await application.evaluate(({ ipcMain, BrowserWindow }, url) => {
+    const fixture = globalThis.cardSmoke;
+    fixture.previewResolvers = {};
+    ipcMain.removeHandler('generation:video');
+    ipcMain.handle('generation:video', (_event, id) => new Promise(resolve => {
+      fixture.previewResolvers[id] = () => resolve(url);
+    }));
+    for (const id of ['preview-1', 'preview-2']) {
+      fixture.state.jobs.push({
+        id, prompt: id, kind: 'video', width: 640, height: 384, seed: -1,
+        duration: 5, format: 'webm', audio: false, status: 'completed', createdAt: new Date().toISOString()
+      });
+    }
+    BrowserWindow.getAllWindows()[0].webContents.send('generation:event', { type: 'updated' });
+  }, pathToFileURL(clip).href);
+  const firstPreview = page.locator('.timeline-node[data-job-id="preview-1"]');
+  const secondPreview = page.locator('.timeline-node[data-job-id="preview-2"]');
+  await firstPreview.waitFor();
+  await secondPreview.waitFor();
+  await page.locator('#canvas-fit').click();
+  const firstVideo = firstPreview.locator('video');
+  const secondVideo = secondPreview.locator('video');
+  assert.equal(await firstVideo.evaluate(video => video.muted && video.loop && video.controls), true);
+  await firstVideo.evaluate(video => {
+    video.addEventListener('timeupdate', () => {
+      if (video.currentTime < (video.previousTime || 0) - 0.3) video.loopCount = (video.loopCount || 0) + 1;
+      video.previousTime = video.currentTime;
+    });
+  });
+  await firstPreview.locator('.timeline-card').hover();
+  await application.evaluate(() => globalThis.cardSmoke.previewResolvers['preview-1']());
+  await page.waitForFunction(() => {
+    const video = document.querySelector('[data-job-id="preview-1"] video');
+    return !video.paused && video.currentTime > 0;
+  });
+  await page.waitForFunction(() => document.querySelector('[data-job-id="preview-1"] video').loopCount >= 1);
+  await secondPreview.locator('.timeline-card').hover();
+  assert.equal(await firstVideo.evaluate(video => video.paused), true);
+  const pausedTime = await firstVideo.evaluate(video => video.currentTime);
+  await page.waitForTimeout(350);
+  assert.ok(Math.abs(await firstVideo.evaluate(video => video.currentTime) - pausedTime) < 0.1);
+  await page.mouse.move(2, 60);
+  await application.evaluate(() => globalThis.cardSmoke.previewResolvers['preview-2']());
+  await page.waitForFunction(() => document.querySelector('[data-job-id="preview-2"] video').readyState >= 1);
+  assert.equal(await secondVideo.evaluate(video => video.paused), true, 'late media must not start after pointer leaves');
+  await secondPreview.locator('.timeline-card').hover();
+  await page.waitForFunction(() => {
+    const video = document.querySelector('[data-job-id="preview-2"] video');
+    return !video.paused && video.currentTime > 0;
+  });
+  assert.equal(await firstVideo.evaluate(video => video.paused), true);
+  await page.mouse.move(2, 60);
+  assert.equal(await secondVideo.evaluate(video => video.paused), true);
+  await application.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.send('generation:event', {
+      type: 'error', message: "Error invoking remote method 'generation:start': Error: " + '很长的错误信息。'.repeat(100)
+    });
+  });
+  const longNotice = page.locator('#notice.error');
+  await longNotice.waitFor();
+  assert.doesNotMatch(await longNotice.textContent(), /Error invoking remote method/);
+  const longNoticeBounds = await longNotice.boundingBox();
+  assert.ok(longNoticeBounds.width <= 360 && longNoticeBounds.height <= 56, JSON.stringify(longNoticeBounds));
+  assert.equal(await longNotice.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), false, 'even long errors must not block canvas interactions');
+  await longNotice.waitFor({ state: 'hidden', timeout: 6000 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await draft.locator('.timeline-card').evaluate(node => getComputedStyle(node).animationName), 'none');
   assert.deepEqual(errors, []);
-  console.log('Card workflow smoke passed: scale restoration, neutral focus, nested creation menu, manual/persisted video connections, unscaled editor, AI polish, generation and cancellation.');
+  console.log('Card workflow smoke passed: hover video preview and looping, scale restoration, node menus, connections, AI polish, generation and cancellation.');
 } catch (error) {
   if (process.env.MMAX_CARD_SCREENSHOT && application) {
     await (await application.firstWindow()).screenshot({ path: process.env.MMAX_CARD_SCREENSHOT });

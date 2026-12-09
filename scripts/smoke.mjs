@@ -15,7 +15,7 @@ const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 
 const source = process.env.MMAX_SMOKE_SOURCE === '1';
 const binary = process.env.MMAX_SMOKE_BINARY || (source ? path.join(root, 'node_modules/electron/dist/electron') :
   path.join(root, `dist/mmax-video-studio-${version}-linux-x64/mmax-video-studio`));
-const launchArgs = [...(source ? [root] : []), '--disable-gpu', '--force-device-scale-factor=1'];
+const launchArgs = [...(source ? [root] : []), '--force-device-scale-factor=1'];
 if (!fs.existsSync(binary)) throw new Error('Run npm run package:linux before the smoke test.');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mmax-release-smoke-'));
 const config = path.join(temporary, 'config');
@@ -72,6 +72,7 @@ for (let index = 0; index < 12; index++) {
 let application;
 let chatCount = 0;
 let chatStream;
+const onlineRequests = [];
 const creativeReply = JSON.stringify({
   message: '分镜建议：雨后森林探险。', prompt: 'A fox explores a forest after rain.',
   shots: [{ title: '狐狸出发', description: '低机位跟随镜头。', prompt: 'Tracking shot of a fox in a forest.' }]
@@ -82,7 +83,16 @@ const assistantServer = http.createServer(async (req, res) => {
   for await (const chunk of req) text += chunk;
   const body = text ? JSON.parse(text) : {};
   res.setHeader('Content-Type', 'application/json');
-  if (req.url === '/api/tags') res.end(JSON.stringify({ models: [{ name: 'qwen3:8b' }] }));
+  if (req.url.startsWith('/v1/')) {
+    onlineRequests.push({ route: req.url, body, authorization: req.headers.authorization });
+    if (req.url === '/v1/models') res.end(JSON.stringify({ data: [{ id: 'fixture-online' }] }));
+    else {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: creativeReply }, finish_reason: null }] })}\n\n` +
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    }
+  }
+  else if (req.url === '/api/tags') res.end(JSON.stringify({ models: [{ name: 'qwen3:8b' }] }));
   else if (req.url === '/api/show') res.end(JSON.stringify({ capabilities: ['completion', 'thinking'] }));
   else {
     chatCount++;
@@ -237,6 +247,17 @@ try {
     await page.locator('#directory-close').click();
   }
 
+  await page.locator('#prompt').fill('');
+  const editorBeforeError = await page.locator('#node-editor').boundingBox();
+  await page.locator('#generate').click();
+  await page.waitForFunction(() => document.getElementById('notice').textContent === '请输入 1 到 7000 个字符的提示词。');
+  const notice = page.locator('#notice');
+  const errorBounds = await notice.boundingBox();
+  assert.ok(errorBounds.width <= 360 && errorBounds.height <= 56, JSON.stringify(errorBounds));
+  assert.equal(await notice.evaluate(node => getComputedStyle(node).pointerEvents), 'none');
+  assert.deepEqual(await page.locator('#node-editor').boundingBox(), editorBeforeError);
+  await notice.waitFor({ state: 'hidden', timeout: 6000 });
+  assert.equal(await page.locator('#node-editor').isVisible(), true);
   await page.locator('#prompt').fill('test');
   await page.locator('#width').fill('1376');
   await page.locator('#generate').click();
@@ -280,11 +301,16 @@ try {
 
   await page.locator('#open-settings').click();
   await page.waitForFunction(() => document.getElementById('model-status')?.classList.contains('ready'));
+  assert.equal(await page.locator('[role="tabpanel"]:visible').count(), 1);
+  assert.equal(await page.locator('#settings-group-assistant').isVisible(), true);
+  await page.locator('#settings-tab-generation').click();
   await page.locator('#profile').selectOption('standard');
   await page.locator('#steps').fill('12');
+  await page.locator('#settings-tab-runtime').click();
   await page.locator('#MINIMAX_H3_MODEL_DIR').fill('custom-models');
   await page.locator('#save').click();
   await page.waitForFunction(() => document.getElementById('save-state')?.textContent === '已保存');
+  await page.locator('#settings-tab-maintenance').click();
   await page.locator('#doctor').click();
   assert.equal(await page.locator('#save').isDisabled(), true);
   const blocked = await page.evaluate(async () => {
@@ -296,6 +322,7 @@ try {
   await page.locator('#open-settings').click();
   await page.waitForFunction(() => document.getElementById('operation-status')?.textContent.includes('完成'));
   assert.match(await page.locator('#operation-log').textContent(), /custom-models/);
+  await page.locator('#settings-tab-generation').click();
   await page.locator('#profile').selectOption('hyperflow');
   assert.equal(await page.locator('#steps').inputValue(), '6');
   await page.locator('#discard').click();
@@ -361,6 +388,42 @@ try {
   assert.equal(await page.locator('#prompt').inputValue(), 'A fox explores a forest after rain.');
   assert.match(await page.locator('#node-assistant-status').textContent(), /优化失败/);
 
+  await page.evaluate(async ({ from, to }) => {
+    const state = await window.mmax.state();
+    await window.mmax.saveCanvas(state.workspace.root, {
+      ...state.canvas, connections: [{ from, to }, { from: to, to: 'draft' }]
+    });
+  }, { from: generated.id, to: standard.id });
+  await page.reload();
+  await page.locator('#timeline-links path').nth(1).waitFor();
+  await page.locator('#canvas-fit').click();
+  const generatedNode = page.locator(`.timeline-node[data-job-id="${generated.id}"]`);
+  assert.equal(await generatedNode.locator('.node-delete svg').count(), 1);
+  await application.evaluate(() => { globalThis.smokeNative.response = 0; });
+  await generatedNode.locator('.node-delete').click();
+  await page.waitForFunction(() => !document.querySelector('.node-delete').disabled);
+  assert.equal(fs.existsSync(path.join(workspace.root, 'jobs', generated.id)), true);
+  assert.equal(await page.locator('#timeline-links path').count(), 2);
+  assert.equal(await page.locator('#node-editor').isVisible(), false, 'delete button must not open the editor or start dragging');
+  await application.evaluate(() => { globalThis.smokeNative.response = 1; });
+  await generatedNode.locator('.node-delete').click();
+  await generatedNode.waitFor({ state: 'detached' });
+  assert.equal(fs.existsSync(path.join(workspace.root, 'jobs', generated.id)), false);
+  assert.equal(fs.existsSync(workspaceApi.jobFile(workspace, standard.id, 'video')), true);
+  assert.deepEqual(workspaceApi.loadCanvas(workspace).connections, [{ from: standard.id, to: 'draft' }]);
+  await page.locator('#canvas-fit').click();
+  await draft.locator('.timeline-placeholder').click();
+  await draft.locator('.node-delete').click();
+  await draft.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#node-editor').isVisible(), false);
+  assert.equal(await page.locator('#timeline-links path').count(), 0);
+  assert.equal(workspaceApi.loadCanvas(workspace).nodes.some(node => node.id === 'draft'), false);
+  await page.reload();
+  await page.waitForFunction(() => document.getElementById('workspace-name')?.textContent === 'Smoke test');
+  assert.equal(await draft.count(), 0, 'deleted default draft must not reappear after reload');
+  assert.equal(await generatedNode.count(), 0);
+  assert.equal(await page.locator('#timeline-links path').count(), 0);
+
   await page.locator('#open-settings').click();
   await page.waitForFunction(() => document.getElementById('profile')?.value === 'standard');
   assert.equal(await page.locator('#steps').inputValue(), '12');
@@ -369,8 +432,188 @@ try {
   await page.locator('#assistant-endpoint').fill('http://example.com');
   await page.locator('#assistant-save').click();
   assert.match(await page.locator('#notice').textContent(), /本机/);
+  assert.doesNotMatch(await page.locator('#notice').textContent(), /Error invoking remote method/);
+  const settingsNotice = await page.locator('#notice').boundingBox();
+  assert.ok(settingsNotice.width <= 360 && settingsNotice.height <= 56);
+  assert.equal(await page.locator('#notice').evaluate(node => getComputedStyle(node).position), 'fixed');
   await page.locator('#assistant-endpoint').fill(`http://127.0.0.1:${assistantServer.address().port}`);
   await page.locator('#assistant-save').click();
+  await page.waitForFunction(() => !document.getElementById('assistant-save').disabled);
+
+  await application.evaluate((_electron, endpoint) => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+      const request = new URL(url);
+      return originalFetch(request.origin === 'https://studio-online.example.test' ? endpoint + request.pathname : url, init);
+    };
+  }, `http://127.0.0.1:${assistantServer.address().port}`);
+  await page.locator('#assistant-provider').selectOption('custom');
+  await page.locator('#assistant-endpoint').fill('https://studio-online.example.test/v1');
+  await page.locator('#assistant-model').fill('fixture-online');
+  await page.locator('#assistant-key').fill('fixture-not-a-real-key');
+  assert.equal(await page.locator('#assistant-key').getAttribute('type'), 'password');
+  await page.locator('#assistant-save').click();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('确认在线'));
+  assert.equal(onlineRequests.length, 0, 'online service must not be contacted before consent');
+  await page.locator('#assistant-online-consent').check();
+  await page.locator('#assistant-save').click();
+  await page.waitForFunction(() => document.getElementById('assistant-key').value === '' &&
+    document.getElementById('assistant-key-status').textContent.includes('已有 Key'));
+  assert.equal(fs.readFileSync(path.join(profile, 'assistant.json'), 'utf8').includes('fixture-not-a-real-key'), false);
+  assert.equal(await page.evaluate(async () => JSON.stringify(await window.mmax.state()).includes('fixture-not-a-real-key')), false);
+  await page.locator('#assistant-check').click();
+  await page.waitForFunction(() => document.getElementById('assistant-status').textContent.includes('在线模型已就绪'));
+  assert.equal(onlineRequests[0].authorization, 'Bearer fixture-not-a-real-key');
+  await page.locator('#settings-tab-about').click();
+  assert.match(await page.locator('#settings-group-about').textContent(), /已集成官方 @microsoft\/copilot-sdk/);
+  await page.locator('#settings-tab-assistant').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('#settings-tab-generation').getAttribute('aria-selected'), 'true');
+  await page.locator('#settings-tab-assistant').click();
+  assert.equal(await page.locator('#assistant-model').inputValue(), 'fixture-online', 'category switching must preserve field values');
+  if (process.env.MMAX_SETTINGS_SCREENSHOT) await page.screenshot({ path: process.env.MMAX_SETTINGS_SCREENSHOT });
+  await page.locator('#back').click();
+  await page.locator('#timeline-canvas').click({ button: 'right', position: { x: 20, y: 170 } });
+  await page.locator('#canvas-new').click();
+  await page.locator('#canvas-add-video').click();
+  await page.locator('#prompt').fill('Online fox scene');
+  await page.locator('#node-polish').waitFor();
+  await page.locator('#node-polish').click();
+  await page.locator('#node-assistant-apply').waitFor();
+  await page.locator('#node-assistant-apply').click();
+  assert.equal(await page.locator('#prompt').inputValue(), 'A fox explores a forest after rain.');
+  assert.equal(onlineRequests.at(-1).route, '/v1/chat/completions');
+  assert.equal(onlineRequests.at(-1).body.messages.length, 2, 'switching provider must not leak previous provider history');
+  assert.equal(onlineRequests.at(-1).body.messages[0].content.includes('Online fox scene'), true);
+  await page.locator('#open-settings').click();
+  await page.waitForFunction(() => document.getElementById('assistant-model')?.value === 'fixture-online');
+  assert.equal(await page.locator('#assistant-key').inputValue(), '');
+  await page.locator('#assistant-endpoint').fill('https://other.example.test/v1');
+  await page.locator('#assistant-online-consent').check();
+  await page.locator('#assistant-save').click();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('请输入在线模型 API Key'));
+  const nativeCopilot = await application.evaluate(async ({ app }) => {
+    const { createRequire } = process.getBuiltinModule('node:module');
+    const path = process.getBuiltinModule('node:path');
+    const require = createRequire(path.join(app.getAppPath(), 'package.json'));
+    const { CopilotClient, RuntimeConnection } = require('@microsoft/copilot-sdk');
+    const directory = path.join(app.getPath('userData'), 'copilot-native-fixture');
+    const { CopilotAssistant } = require('./src/copilot-assistant');
+    const service = new CopilotAssistant(directory, root => new CopilotClient({
+      mode: 'empty', runtime: RuntimeConnection.forInProcess({ baseDirectory: root }),
+      github: { useLoggedInUser: false }
+    }));
+    try {
+      const client = await service.client();
+      const status = await service.status();
+      const session = await client.createSession(service.sessionOptions());
+      await client.deleteSession(session.sessionId);
+      return { authenticated: status.authenticated, version: (await client.getStatus()).version };
+    } finally { await service.stop(); }
+  });
+  assert.equal(nativeCopilot.authenticated, false, 'native test must not use ambient GitHub credentials');
+  assert.equal(typeof nativeCopilot.version, 'string', 'the packaged native runtime must start inside Electron');
+  await application.evaluate(async ({ app, shell }, reply) => {
+    const { createRequire } = process.getBuiltinModule('node:module');
+    const path = process.getBuiltinModule('node:path');
+    const require = createRequire(path.join(app.getAppPath(), 'package.json'));
+    const { CopilotAssistant } = require('./src/copilot-assistant');
+    const fixture = globalThis.smokeCopilot = { authenticated: false, sends: [], deleted: [], opened: [] };
+    const originalOpen = shell.openExternal;
+    shell.openExternal = async url => { fixture.opened.push(url); };
+    fixture.restore = () => { shell.openExternal = originalOpen; };
+    let sequence = 0;
+    const client = {
+      getAuthStatus: async () => ({ isAuthenticated: fixture.authenticated, login: 'fixture-copilot' }),
+      listModels: async () => [{ id: 'fixture-copilot-model', name: 'Copilot fixture model' }],
+      createSession: async options => {
+        assertTextOnly(options);
+        const sessionId = `copilot-smoke-${++sequence}`;
+        let progress;
+        return {
+          sessionId,
+          rpc: { accounts: { login: {
+            begin: async () => ({ flowId: 'private-smoke-flow', step: {
+              kind: 'device-code', userCode: 'TEST-CODE', verificationUri: 'https://github.com/login/device', expiresIn: 600
+            } }),
+            advance: async () => {
+              fixture.authenticated = true;
+              return { kind: 'completed', result: { status: 'completed' } };
+            },
+            cancel: async () => {}
+          } } },
+          on: callback => { progress = callback; return () => {}; },
+          abort: async () => {},
+          sendAndWait: async request => {
+            fixture.sends.push({ options, request });
+            progress({ type: 'assistant.reasoning_delta', data: { deltaContent: 'Copilot fixture reasoning.' } });
+            progress({ type: 'assistant.message_delta', data: { deltaContent: reply } });
+            return { data: { content: reply } };
+          }
+        };
+      },
+      deleteSession: async id => { fixture.deleted.push(id); }
+    };
+    function assertTextOnly(options) {
+      if (options.tools.availableTools.length || !options.instructions.skipCustomInstructions ||
+          options.state.enableCrossSessionStore || options.git.enableHostGitOperations) throw new Error('Copilot isolation failed');
+    }
+    CopilotAssistant.prototype.client = async () => client;
+  }, creativeReply);
+  await page.locator('#assistant-provider').selectOption('copilot');
+  assert.equal(await page.locator('#assistant-endpoint').isVisible(), false);
+  assert.equal(await page.locator('#assistant-key').isVisible(), false);
+  assert.equal(await page.locator('#assistant-model').inputValue(), 'auto');
+  await page.locator('#assistant-save').click();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('确认在线'));
+  await page.locator('#copilot-status').click();
+  await page.waitForFunction(() => document.getElementById('copilot-account').textContent.includes('尚未登录'));
+  await page.locator('#copilot-login').click();
+  await page.locator('#copilot-device').waitFor();
+  assert.equal(await page.locator('#copilot-code').textContent(), 'TEST-CODE');
+  await page.locator('#copilot-open').click();
+  await page.waitForFunction(() => !document.getElementById('copilot-open').disabled);
+  assert.deepEqual(await application.evaluate(() => globalThis.smokeCopilot.opened), ['https://github.com/login/device']);
+  await page.locator('#copilot-cancel').click();
+  await page.locator('#copilot-device').waitFor({ state: 'hidden' });
+  await page.locator('#copilot-login').click();
+  await page.locator('#copilot-device').waitFor();
+  await page.locator('#copilot-finish').click();
+  await page.waitForFunction(() => document.getElementById('copilot-account').textContent.includes('已登录 GitHub Copilot'));
+  await page.locator('#copilot-refresh').click();
+  await page.waitForFunction(() => document.querySelectorAll('#copilot-models option').length === 2);
+  await page.locator('#assistant-model').fill('fixture-copilot-model');
+  await page.locator('#copilot-consent').check();
+  await page.locator('#assistant-save').click();
+  await page.waitForFunction(() => !document.getElementById('assistant-save').disabled);
+  await page.locator('#assistant-check').click();
+  await page.waitForFunction(() => document.getElementById('assistant-status').textContent.includes('Copilot模型已就绪'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, 'assistant.json'), 'utf8')), {
+    provider: 'copilot', model: 'fixture-copilot-model'
+  });
+  await page.locator('#back').click();
+  await page.locator('#timeline-canvas').click({ button: 'right', position: { x: 20, y: 170 } });
+  await page.locator('#canvas-new').click();
+  await page.locator('#canvas-add-video').click();
+  await page.locator('#prompt').fill('Copilot fox scene');
+  await page.locator('#node-polish').waitFor();
+  await page.locator('#node-polish').click();
+  await page.locator('#node-assistant-apply').waitFor();
+  await page.locator('#node-assistant-apply').click();
+  assert.equal(await page.locator('#prompt').inputValue(), 'A fox explores a forest after rain.');
+  const copilotRequests = await application.evaluate(() => globalThis.smokeCopilot.sends);
+  assert.equal(copilotRequests.length, 1);
+  assert.equal(JSON.parse(copilotRequests[0].request.prompt).conversation.length, 1,
+    'Copilot must not receive the previous provider history');
+  assert.equal(copilotRequests[0].options.systemMessage.content.includes('Copilot fox scene'), true);
+  await application.evaluate(() => globalThis.smokeCopilot.restore());
+  await page.locator('#open-settings').click();
+  await page.waitForFunction(() => document.getElementById('assistant-provider')?.value === 'copilot');
+  await page.locator('#assistant-provider').selectOption('ollama');
+  await page.locator('#assistant-endpoint').fill(`http://127.0.0.1:${assistantServer.address().port}`);
+  await page.locator('#assistant-save').click();
+  await page.waitForFunction(() => !document.getElementById('assistant-save').disabled);
+  await page.locator('#settings-tab-maintenance').click();
   for (const [button, pattern] of [['build', /build.*--jobs.*2/], ['image-doctor', /doctor.*--profile.*image/]]) {
     await page.locator(`#${button}`).click();
     await page.waitForFunction(() => document.getElementById('operation-status')?.textContent.includes('完成'));
@@ -395,7 +638,7 @@ try {
   assert.equal(await restarted.locator('#MINIMAX_H3_MODEL_DIR').inputValue(), 'custom-models');
   assert.equal(await restarted.locator('#assistant-endpoint').inputValue(), `http://127.0.0.1:${assistantServer.address().port}`);
   assert.deepEqual(errors, [], 'Electron renderer must not throw');
-  console.log('Electron smoke passed: canvas-only layout, directory tree create/open/delete/cancel/protection/isolation, generation, cancellation, export, inline AI polish, reset/regenerate and persisted settings.');
+  console.log('Electron smoke passed: canvas, directories, generation/export, inline AI polish, online providers, Copilot device login/models/inference isolation, real native SDK startup/cleanup and persisted settings.');
 } finally {
   try { if (application) await application.close(); }
   finally {
